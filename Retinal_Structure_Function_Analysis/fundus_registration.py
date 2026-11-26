@@ -97,7 +97,7 @@ class FundusRegistrator:
             mp_img = _to_uint8(np.array(mp_img))
             slo_img = _to_uint8(np.array(Image.open(pair['slo_file'])))
 
-            # register MP to OCT SLO
+            # register MP to OCT SLO using the 'Retinalysis-registration' module - see runner.py call for Github link
             registrator = Registration(max_rotation_deg=10)
             transform = registrator(mp_img, slo_img)
 

@@ -5,7 +5,6 @@ import PIL.Image as Image
 from operator import itemgetter
 from PIL import ImageDraw
 import math
-from matplotlib.colors import BoundaryNorm
 from pathlib import Path
 import cv2
 from scipy.ndimage import binary_opening, distance_transform_edt
@@ -178,59 +177,18 @@ def _ez_and_rpe_maps_on_slo_img(registration_data):
         plt.grid(alpha=0.3, color='white')
         plt.xlabel('pixels')
         plt.ylabel('pixels')
-        plt.title(f"{scan['patient_id']}: EZ_and_RPE_boundaries_{scan['exam_id']}_{scan['timepoint']}", font=font)
+        plt.title(f"{scan['patient_id']}: EZ_and_RPE_boundaries_{scan['exam_id']}_{scan['eye']}_{scan['timepoint']}", font=font)
         plt.show()
 
-# align timepoints with ez disruption and loss (i.e. 0-20um and 0um, as determined by Cleveland)
-# ontop of stim_id locations (yellow circles highlight problematic stims.
-# this is to pinpoint any stim sites that have high sensitivity and yet low ez structure
-def _plot_ez_integrity_and_sensitivity_per_timepoint(reg_data, edge_colours='yellow'):
-    font = FontProperties(fname=AAVB_FONT, size=10)
-
-    # dict of loci ids that you want to be circled in yellow
-    highlighted_stim_ids = {'stimulus_07'}
-    for scan in reg_data:
-        ez = scan['ez_px_thicknesses'][1]
-        stimuli = scan['stimuli']
-        xs = [stim['transf_px_x'] for stim in stimuli]
-        ys = [stim['transf_px_y'] for stim in stimuli]
-        sens_range = [max(stim['intensity'], 0) for stim in stimuli]
-
-        plt.figure(figsize=(6, 6))
-        plt.imshow(scan['slo_img'], cmap='gray')
-
-        mp_cmap = _mp_matplotlib_colourmap()
-        mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), mp_cmap.N)
-
-        # EZ loss (0 um)
-        plt.contour(_clean_mask(ez, 0.5), levels=[0.5], colors='red', linewidths=1)
-        # disrupted EZ border (0-20 um)
-        plt.contour(_clean_mask(ez, 20), levels=[0.5], colors='orange', linewidths=1)
-        plt.grid(alpha=0.3, color='white', linestyle='-')
-        sc = plt.scatter(xs, ys, c=sens_range, cmap=mp_cmap, norm=mp_norm, s=30, linewidths=1, edgecolors='white')
-
-        # circle the suspect stimuli
-        for stim in stimuli:
-            if stim['id'] in highlighted_stim_ids:
-                plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=250, facecolors='none', edgecolors=edge_colours, linewidths=2)
-
-        cbar = plt.colorbar(sc, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.046, pad=0.04)
-        plt.text(0.03, 0.07, 'EZ loss (0 µm)', color='red', transform=plt.gca().transAxes)
-        plt.text(0.03, 0.03, 'EZ disrupted (≤ 20 µm)', color='orange', transform=plt.gca().transAxes)
-        cbar.minorticks_off()
-        plt.xlabel('pixels')
-        plt.ylabel('pixels')
-        plt.tight_layout()
-        plt.title(f"{scan['patient_id']}: EZ_integrity_{scan['exam_id']}_{scan['timepoint']}", font=font)
-        plt.show()
-
-# Adds each stimulus' distance from the EZ-loss border(negative inside the lesion)
-def _ez_loss_border_distance_to_stim(registration_data, ez_loss_um=0.5):
+# Adds each stim loci distance from the EZ-loss border(negative inside the lesion)
+def _retinal_layer_distance_to_loci(registration_data, retinal_layer, ez_loss_um=0.5):
     for scan in registration_data:
-        lesion = _clean_mask(scan['ez_px_thicknesses'][1], ez_loss_um)
+        lesion = _clean_mask(scan[retinal_layer][1], ez_loss_um)
+        # Euclidean distance transform
         signed = np.where(lesion, -distance_transform_edt(lesion), distance_transform_edt(~lesion))
         for s in scan['stimuli']:
-            s['border_dist_px'] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
+            s[f'{retinal_layer}_dist'] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
+    return registration_data
 
 def _offset_test(registration_data, max_shift=100, step=5):
     # correlation of EZ thickness with sensitivity for the stimulus grid shifted by (dx, dy) px; best should be ~(0, 0)
@@ -239,7 +197,7 @@ def _offset_test(registration_data, max_shift=100, step=5):
         scores = {}
         for dx in range(-max_shift, max_shift + 1, step):
             for dy in range(-max_shift, max_shift + 1, step):
-                pairs = np.array([(s['intensity'], ez[int(round(s['transf_px_y'] + dy)), int(round(s['transf_px_x'] + dx))])
+                pairs = np.array([(s['sensitivity_db'], ez[int(round(s['transf_px_y'] + dy)), int(round(s['transf_px_x'] + dx))])
                                   for s in scan['stimuli']])
                 pairs = pairs[~np.isnan(pairs[:, 1])]
                 scores[(dx, dy)] = np.corrcoef(pairs[:, 0], pairs[:, 1])[0, 1]

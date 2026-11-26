@@ -1,14 +1,12 @@
 import numpy as np
 from PIL import Image
 from pykrige.ok import OrdinaryKriging
-import pandas as pd
 import os
-import seaborn as sns
 from scipy.spatial import Delaunay
 import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm
-from mp_oct_enums_helpers import _mp_matplotlib_colourmap, AAVB_DRKGRN, AAVB_LITGRN
-import statsmodels.formula.api as smf
+from matplotlib.font_manager import FontProperties
+from mp_oct_enums_helpers import _mp_matplotlib_colourmap, AAVB_FONT, _clean_mask
 
 class StructureFunctionAnalysis:
     def __init__(self, registration_data, timestamp, px_per_deg, output_dir, stim_radius=11):
@@ -17,7 +15,7 @@ class StructureFunctionAnalysis:
         self.stim_radius = stim_radius
         self.output_dir = output_dir
         self.mp_cmap = _mp_matplotlib_colourmap()
-        self.sf_dict = []
+        self.sf_data = []
         self.timestamp = timestamp
 
         # --- Ed notes ---
@@ -47,89 +45,25 @@ class StructureFunctionAnalysis:
                 ez_pixels = ez_pixels[~np.isnan(ez_pixels)]
                 rpe_pixels = rpe_pixels[~np.isnan(rpe_pixels)]
 
-                self.sf_dict.append({'patient_id': scan['patient_id'],
+                self.sf_data.append({'patient_id': scan['patient_id'],
                                 'exam_id': scan['exam_id'],
                                 'eye': scan['eye'],
                                 'timepoint': scan['timepoint'],
                                 'stimulus_id': stim['id'],
-                                'sensitivity_db': stim['intensity'],
+                                'sensitivity_db': stim['sensitivity_db'],
                                 'transf_px_x': round(float(x), 1),
                                 'transf_px_y': round(float(y), 1),
                                 'ez_thickness_at_loci': ez_pixels.mean() if ez_pixels.size else np.nan,
                                 'rpe_thickness_at_loci': rpe_pixels.mean() if rpe_pixels.size else np.nan,
-                                'border_dist_px': stim['border_dist_px']}
-                                )
+                                'ez_px_thicknesses': scan['ez_px_thicknesses'],
+                                'rpe_px_thicknesses': scan['rpe_px_thicknesses'],
+                                'rpe_lesion_loci_distance': stim['rpe_px_thicknesses_dist'],
+                                'ez_lesion_loci_distance': stim['ez_px_thicknesses_dist'],
+                                })
 
-        return self.sf_dict
 
-    # linear regression models are too crude for the dataset, run LMM on the sf_dict data obtained from direct sf measurements
-    def sf_linear_mixed_model_fitting(self, adjust_for_timepoint=True,
-                                      thickness_cols=('ez_thickness_at_loci', 'rpe_thickness_at_loci'),
-                                      zero_neg_mp_responses=None,
-                                      plot_name=None,
-                                      ):
+        return self.sf_data
 
-        save_dir = os.path.join(self.output_dir, f"LMM_plots_{self.timestamp}")
-        os.makedirs(save_dir, exist_ok=True)
-
-        df = pd.DataFrame(self.sf_dict)
-
-        # If True, negative mp responses are set to 0 dB as -1dB not meaningful. If False, points removed from dataframe
-        if zero_neg_mp_responses:
-            df['sensitivity_db'] = df['sensitivity_db'].clip(lower=0)
-        else:
-            df = df[df['sensitivity_db'] >= 0]
-
-        # keep stimuli with a thickness for every layer in the model (drops points outside the OCT scan)
-        df = df.dropna(subset=list(thickness_cols))
-
-        # fixed effects: each layer's thickness, optionally adjusted for timepoint/visit
-        formula = 'sensitivity_db ~ ' + ' + '.join(thickness_cols)
-        if adjust_for_timepoint:
-            formula += ' + C(timepoint)'
-
-        n_eyes = df[['patient_id', 'eye']].drop_duplicates().shape[0]
-
-        if n_eyes > 1:
-            # several eyes: random intercept per eye, plus a variance component for each stim_id location within an eye
-            df['eye_id'] = df['patient_id'].astype(str) + '_' + df['eye'].astype(str)
-            model = smf.mixedlm(formula, df, groups=df['eye_id'], vc_formula={'stimulus_id': '0 + C(stimulus_id)'})
-        else:
-            # one eye: random intercept per test stim_id, since each stim_id location is retested at every timepoint
-            model = smf.mixedlm(formula, df, groups=df['stimulus_id'])
-
-        result = model.fit(reml=True)
-        print(f"n={len(df)} observations, {n_eyes} eye(s), {df['stimulus_id'].nunique()} locations, neg. mp values adj.: {zero_neg_mp_responses}")
-        print(result.summary())
-
-        labels = {'direct_ez_mean_thickness': 'EZ–>RPE thickness (µm)', 'direct_rpe_mean_thickness': 'RPE–>BM thickness (µm)'}
-
-        neg_mp_responses_df = pd.DataFrame(self.sf_dict).query('sensitivity_db < 0')
-
-        fig, axes = plt.subplots(1, len(thickness_cols), figsize=(5.5 * len(thickness_cols), 4.5), sharey=True, squeeze=False)
-
-        for ax, col in zip(axes[0], thickness_cols):
-
-            b = result.fe_params[col]
-            # partial residuals: each point with the other layer, timepoint and stim_id effects removed (on the dB scale)
-            df['adjusted_db'] = result.resid + b * df[col] + (df['sensitivity_db'].mean() - b * df[col].mean())
-
-            # scatter + fitted line + 95% CI; units = resamples whole stim_id locations, so the band accounts for repeated measures
-            sns.regplot(data=df, x=col, y='adjusted_db', units='stimulus_id', ax=ax, color=AAVB_DRKGRN,
-                        scatter_kws={'s': 15, 'alpha': 0.5}, line_kws={'color': 'black'})
-            band = ax.collections[-1]
-            band.set_facecolor(AAVB_DRKGRN)
-            band.set_alpha(0.2)
-
-            # negative responses (excluded from the fit), these are found along the bottom of the plot
-            plot = sns.scatterplot(x=neg_mp_responses_df[col], y=-2, marker='X', color='grey', s=25, ax=ax)
-            p = result.pvalues[col]
-            ax.set(title=f"{plot_name}: {b:+.2f} dB/µm " + ("(p<0.001)" if p<0.001 else f"(p={p:.3f})"),
-                   xlabel=labels.get(col, col), ylabel='Sensitivity (dB), adjusted')
-
-        fig.tight_layout()
-        fig.savefig(os.path.join(save_dir, f"{'_'.join(thickness_cols)}_sf_lmm_plot_{self.timestamp}.png"), dpi=300)
-        plt.close(fig)
 
     # interpolate a function map around the stimulation sites and align with rpe/ez structural maps. Can be used to
     # investigate scotoma/EZ loss areas and progression
@@ -149,7 +83,7 @@ class StructureFunctionAnalysis:
             y_values = np.array([stim['transf_px_y'] for stim in stimuli])
 
             # -1 is set to 0 dB so the map doesn't bridge across the scotoma
-            db_values = np.array([stim['intensity'] if stim['intensity'] >= 0 else 0 for stim in stimuli], dtype=float)
+            db_values = np.array([stim['sensitivity_db'] if stim['sensitivity_db'] >= 0 else 0 for stim in stimuli], dtype=float)
 
             # fit the variogram in degrees, so its range reads as a retinal distance (1536 px / 30 degrees = 51.2 px/deg)
             ok = OrdinaryKriging(x_values / self.px_per_deg, y_values / self.px_per_deg, db_values,
@@ -208,7 +142,50 @@ class StructureFunctionAnalysis:
         # stim points. Noise and the prediction grid layout causes there to be some uncertainty as the site of the stim,
         # hence why there is still 4 dB of SD rather than 0.
 
-    # def scotoma_and_layer_loss_correlation(self):
+
+
+    def perilesion_function_mapping(self, reg_data, edge_colours='yellow'):
+        font = FontProperties(fname=AAVB_FONT, size=10)
+
+        # dict of loci ids that you want to be circled in yellow
+        highlighted_stim_ids = {}
+        for scan in reg_data:
+            ez = scan['ez_px_thicknesses'][1]
+            stimuli = scan['stimuli']
+            xs = [stim['transf_px_x'] for stim in stimuli]
+            ys = [stim['transf_px_y'] for stim in stimuli]
+            sens_range = [max(stim['sensitivity_db'], 0) for stim in stimuli]
+
+            plt.figure(figsize=(6, 6))
+            plt.imshow(scan['slo_img'], cmap='gray')
+
+            mp_cmap = _mp_matplotlib_colourmap()
+            mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), mp_cmap.N)
+
+            # EZ loss (0 um)
+            plt.contour(_clean_mask(ez, 0.5), levels=[0.5], colors='red', linewidths=1)
+            # disrupted EZ border (0-20 um)
+            plt.contour(_clean_mask(ez, 20), levels=[0.5], colors='orange', linewidths=1)
+            plt.grid(alpha=0.3, color='white', linestyle='-')
+            sc = plt.scatter(xs, ys, c=sens_range, cmap=mp_cmap, norm=mp_norm, s=30, linewidths=1, edgecolors='white')
+
+            # circle the suspect stimuli
+            for stim in stimuli:
+                if stim['id'] in highlighted_stim_ids:
+                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=250, facecolors='none',
+                                edgecolors=edge_colours, linewidths=2)
+
+            cbar = plt.colorbar(sc, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.046, pad=0.04)
+            plt.text(0.03, 0.07, 'EZ loss (0 µm)', color='red', transform=plt.gca().transAxes)
+            plt.text(0.03, 0.03, 'EZ disrupted (≤ 20 µm)', color='orange', transform=plt.gca().transAxes)
+            cbar.minorticks_off()
+            plt.xlabel('pixels')
+            plt.ylabel('pixels')
+            plt.tight_layout()
+            plt.title(f"{scan['patient_id']}: EZ_integrity_{scan['exam_id']}_{scan['eye']}_{scan['timepoint']}",
+                      font=font)
+            plt.show()
 
     # def perilesion_sf_analysis(self):
-    #     pass
+
+    # def scotoma_and_layer_loss_correlation(self):

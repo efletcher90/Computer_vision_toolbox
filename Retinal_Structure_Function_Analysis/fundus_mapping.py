@@ -72,7 +72,7 @@ class MicroperimetryParser:
                 for stimulus_id in stimulus_data:
                     # need to add a zero to stimulus ids lower than 10, so that sorted() works properly
                     stim_key = f"stimulus_{int(stimulus_id['@id']):02d}"
-                    # values are a list of intensity, ray and angle_deg, in order.
+                    # values are a list of db intensity, ray and angle_deg, in order.
                     # Cartesian positioning used to remap the coordinates from ray and angle_deg - had to seek help here
                     stim_value = [int(stimulus_id["@final_intensity"]), float(stimulus_id["@ray"]), float(stimulus_id["@angle_deg"])]
                     stim_dict[stim_key] = stim_value
@@ -138,10 +138,10 @@ class MicroperimetryCoordinateCalculator:
                     continue
 
                 # unpack the three data points from the nested list for each stim_key instance
-                final_intensity, ray, angle_deg = stim_vals
+                final_sensitivity, ray, angle_deg = stim_vals
 
                 # MAIA stores thresholds as negative values. Also, a positive value of 1 means not seen
-                intensity = -1 if final_intensity > 0 else -final_intensity
+                sensitivity = -1 if final_sensitivity > 0 else -final_sensitivity
                 ray = float(ray)
                 angle_rad = math.radians(float(angle_deg))
 
@@ -151,7 +151,7 @@ class MicroperimetryCoordinateCalculator:
 
                 computed_stim_values.append({
                     "id": stim_keys,
-                    "intensity": intensity,
+                    "sensitivity_db": sensitivity,
                     "px_x": px_x,
                     "px_y": px_y,
                 })
@@ -190,23 +190,23 @@ class FundusOverlayRenderer:
             draw = ImageDraw.Draw(img)
             radius = 8
 
-            # gather the calculated pixel and intensity info
+            # gather the calculated pixel and sensitivity info
             for stim in patient.get("computed_stim_values", []):
                 px_x = stim["px_x"]
                 px_y = stim["px_y"]
-                intensity = stim["intensity"]
+                sensitivity = stim["sensitivity_db"]
 
-                # find the matching hex values to the intensity, as written in the enum
+                # find the matching hex values to the sensitivity, as written in the enum
                 # '<0' is a given value, so need to account for that with black
-                colour_key = "<0" if intensity < 0 else str(intensity)
+                colour_key = "<0" if sensitivity < 0 else str(sensitivity)
 
-                # draw the circles for the intensity values, adding the corresponding colour map
+                # draw the circles for the sensitivity values, adding the corresponding colour map
                 draw.ellipse([px_x - radius, px_y - radius, px_x + radius, px_y + radius],
                              fill=self.colour_map.get(colour_key),
                              outline="#FFFFFF",
                              width=1,
                              )
-                draw.text((px_x, px_y), str(intensity), fill=_stim_text_hex(intensity), anchor="mm")
+                draw.text((px_x, px_y), str(sensitivity), fill=_stim_text_hex(sensitivity), anchor="mm")
 
             p_id = patient.get("patient_id")
             exam_id = patient.get("ExamID")
@@ -264,13 +264,13 @@ class FundusOverlayRenderer:
 
                 draw = ImageDraw.Draw(canvas)
 
-                # draw the transformed stimuli, colour coded by intensity
+                # draw the transformed stimuli, colour coded by stim sensitivity
                 for stim, (px_x, px_y) in zip(stims, transf_stim_coords):
-                    intensity = stim['intensity']
-                    colour_key = "<0" if intensity < 0 else str(intensity)
+                    sensitivity = stim['sensitivity_db']
+                    colour_key = "<0" if sensitivity < 0 else str(sensitivity)
 
                     draw.ellipse([px_x - 14, px_y - 14, px_x + 14, px_y + 14], fill=self.colour_map.get(colour_key), outline="#FFFFFF", width=3)
-                    draw.text((px_x, px_y), str(intensity), fill=_stim_text_hex(intensity), anchor="mm", font_size=22)
+                    draw.text((px_x, px_y), str(sensitivity), fill=_stim_text_hex(sensitivity), anchor="mm", font_size=22)
 
                 # image identifier and save
                 image_name = f"{pair['patient_id']}_{pair['eye']}Eye_{label}_{pair['timepoint']}"
