@@ -1,4 +1,4 @@
-from mp_oct_enums_helpers import _rgb_to_thickness
+from data_enums_helpers import _rgb_to_thickness
 import numpy as np
 from PIL import Image
 
@@ -12,9 +12,9 @@ class OctThicknessMapper:
         ez_thickness_values = []
         rpe_thickness_values = []
 
-        for t_map in self.registered_pairs:
-            ez_img = t_map['ez_rpe_map']
-            rpe_img = t_map['rpe_bm_map']
+        for pair in self.registered_pairs:
+            ez_img = pair['ez_rpe_map_path']
+            rpe_img = pair['rpe_bm_map_path']
 
             # each entry is a tuple of the map and thickness data (ndarrays; or None if the map is missing)
             ez_values = _rgb_to_thickness(ez_img, self.ez_lut_csv) if ez_img else None
@@ -24,15 +24,15 @@ class OctThicknessMapper:
             rpe_thickness_values.append(rpe_values)
 
             # add this visit's thicknesses to its own pair for later use
-            t_map.update({'ez_px_thicknesses': ez_values, 'rpe_px_thicknesses': rpe_values})
+            pair.update({'ez_thickness_map': ez_values, 'rpe_thickness_map': rpe_values})
 
         return ez_thickness_values, rpe_thickness_values
 
-    def overlay_rgb_maps(self, rgb_values_ez, rgb_values_rpe, min_um=0, max_um=30):
-        for pair, ez_values, rpe_values in zip(self.registered_pairs, rgb_values_ez, rgb_values_rpe):
+    def overlay_rgb_maps(self, min_um=0, max_um=30):
+        for pair in self.registered_pairs:
             slo = Image.fromarray(pair['slo_img']).convert("RGB")
 
-            for key, values in (('ez_rpe_map', ez_values), ('rpe_bm_map', rpe_values)):
+            for key, values in (('ez_rpe_map_path', pair['ez_thickness_map']), ('rpe_bm_map_path', pair['rpe_thickness_map'])):
                 rgb, thickness = values
                 map_img = Image.fromarray(rgb)
 

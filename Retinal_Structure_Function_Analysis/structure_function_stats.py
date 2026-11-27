@@ -1,9 +1,11 @@
 import os
 import pandas as pd
 import seaborn as sns
+from scipy import stats
+import numpy as np
 import matplotlib.pyplot as plt
 import statsmodels.formula.api as smf
-from mp_oct_enums_helpers import AAVB_DRKGRN
+from data_enums_helpers import AAVB_DRKGRN
 
 class StructureFunctionStatistics:
     def __init__(self, sf_data, timestamp, output_dir):
@@ -13,8 +15,8 @@ class StructureFunctionStatistics:
 
     # linear regression models are too crude for the dataset, run LMM on the sf_dict data obtained from direct sf measurements
     def sf_linear_mixed_model_fitting(self, adjust_for_timepoint=True,
-                                      thickness_cols=('ez_thickness_at_loci', 'rpe_thickness_at_loci'),
-                                      zero_neg_mp_responses=None,
+                                      thickness_cols=('ez_thickness_um', 'rpe_thickness_um'),
+                                      zero_neg_mp_responses=True,
                                       plot_name=None,
                                       ):
         save_dir = os.path.join(self.output_dir, f"LMM_plots_{self.timestamp}")
@@ -26,7 +28,7 @@ class StructureFunctionStatistics:
         if zero_neg_mp_responses:
             df['sensitivity_db'] = df['sensitivity_db'].clip(lower=0)
         else:
-            df = df[df['sensitivity_db'] >= 0]
+            df = df[df['sensitivity_db'] >= 0].copy()
 
         # keep stimuli with a thickness for every layer in the model (drops points outside the OCT scan)
         df = df.dropna(subset=list(thickness_cols))
@@ -51,8 +53,8 @@ class StructureFunctionStatistics:
             f"n={len(df)} observations, {n_eyes} eye(s), {df['stimulus_id'].nunique()} locations, neg. mp values adj.: {zero_neg_mp_responses}")
         print(result.summary())
 
-        labels = {'direct_ez_mean_thickness': 'EZ–>RPE thickness (µm)',
-                  'direct_rpe_mean_thickness': 'RPE–>BM thickness (µm)'}
+        labels = {'ez_thickness_um': 'EZ–>RPE thickness (µm)',
+                  'rpe_thickness_um': 'RPE–>BM thickness (µm)'}
 
         neg_mp_responses_df = pd.DataFrame(self.sf_data).query('sensitivity_db < 0')
 
@@ -71,12 +73,39 @@ class StructureFunctionStatistics:
             band.set_facecolor(AAVB_DRKGRN)
             band.set_alpha(0.2)
 
-            # negative responses (excluded from the fit), these are found along the bottom of the plot
-            plot = sns.scatterplot(x=neg_mp_responses_df[col], y=-2, marker='X', color='grey', s=25, ax=ax)
+            # only show the not-seen points as X's when they were actually dropped from the fit
+            if not zero_neg_mp_responses:
+                sns.scatterplot(x=neg_mp_responses_df[col], y=-2, marker='X', color='grey', s=25, ax=ax)
+
             p = result.pvalues[col]
             ax.set(title=f"{plot_name}: {b:+.2f} dB/µm " + ("(p<0.001)" if p < 0.001 else f"(p={p:.3f})"),
                    xlabel=labels.get(col, col), ylabel='Sensitivity (dB), adjusted')
 
         fig.tight_layout()
-        fig.savefig(os.path.join(save_dir, f"{'_'.join(thickness_cols)}_sf_lmm_plot_{self.timestamp}.png"), dpi=300)
+        fig.savefig(os.path.join(save_dir, f"{plot_name}_neg-zeroed-{zero_neg_mp_responses}_{self.timestamp}.png"), dpi=300)
         plt.close(fig)
+
+    @staticmethod
+    def plot_distance_vs_sensitivity(perilesion_data, layer=None):
+        # sensitivity (dB) against distance from the loss border (deg) for each visit, with a linear fit
+        timepoints = list(dict.fromkeys(stim['timepoint'] for stim in perilesion_data))
+
+        fig, axes = plt.subplots(1, len(timepoints), figsize=(4 * len(timepoints), 4), sharey=True, squeeze=False)
+        for ax, timepoint in zip(axes[0], timepoints):
+            visit = [stim for stim in perilesion_data if stim['timepoint'] == timepoint]
+            x = np.array([stim['dist_deg'] for stim in visit])
+            y = np.array([max(stim['sensitivity_db'], 0) for stim in visit])
+
+            ax.scatter(x, y, s=15, alpha=0.6)
+            if len(x) >= 3:
+                fit = stats.linregress(x, y)
+                ax.plot(np.sort(x), fit.slope * np.sort(x) + fit.intercept, color='black')
+                ax.set_title(f"{timepoint}: {fit.slope:+.2f} dB/°, r = {fit.rvalue:.2f}, n = {len(x)}")
+            else:
+                ax.set_title(f"{timepoint}: n = {len(x)}")
+            ax.axvline(0, color='red', linestyle='--', linewidth=1)
+            ax.set_xlabel(f'Distance from border of {layer} lesion (°)')
+
+        axes[0][0].set_ylabel('Sensitivity (dB)')
+        plt.tight_layout()
+        plt.show()

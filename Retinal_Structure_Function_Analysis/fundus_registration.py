@@ -2,23 +2,25 @@ import os
 from PIL import Image
 import csv
 import json
-from mp_oct_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8
+from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8
 from matplotlib import pyplot as plt
 from matplotlib.font_manager import FontProperties
 import matplotlib.patheffects as pe
 import numpy as np
 from rtnls_registration import Registration
+from rtnls_registration.utils import plot_matches
+from operator import itemgetter
 
 class FundusRegistrator:
-    def __init__(self, p_data_coords_dicts, oct_dir, output_dir, aavb_font, folder_timestamp):
+    def __init__(self, exams, oct_dir, output_dir, aavb_font, folder_timestamp):
         self.oct_dir = oct_dir
         self.output_dir = output_dir
         self.aavb_font = aavb_font
-        self.p_data_coords_dicts = p_data_coords_dicts
+        self.exams = exams
         self.timestamp = folder_timestamp
 
     # Create list of the SLO tifs during OCT imaging
-    def get_slo_list(self):
+    def get_oct_list(self):
         oct_list = []
 
         # find all the scan folders within the root directory then os.walk
@@ -42,13 +44,13 @@ class FundusRegistrator:
 
                 # once every file in the folder has been checked, add an entry if it has an SLO image
                 if fundus_path:
-                    p_id, exam_time, eye = slo_name.split('_')[:3]
+                    p_id, exam_visit, eye = slo_name.split('_')[:3]
 
-                    oct_list.append({'slo_fundus_file': fundus_path,
-                                     'ez_rpe_map': ez_rpe_path,
-                                     'rpe_bm_map': rpe_bm_path,
+                    oct_list.append({'slo_path': fundus_path,
+                                     'ez_rpe_map_path': ez_rpe_path,
+                                     'rpe_bm_map_path': rpe_bm_path,
                                      'patient_id': p_id,
-                                     'exam_time': exam_time,
+                                     'exam_time': exam_visit,
                                      'eye': eye}
                                     )
         return oct_list
@@ -56,10 +58,10 @@ class FundusRegistrator:
     def match_oct_with_mp(self, oct_scan_imgs):
         oct_mp_pairs = []
 
-        for patient in self.p_data_coords_dicts:
+        for patient in self.exams:
             # as far as I can see, the MAIA PDFs state that the first Baseline is used as the BL. I'm not sure what the
-            # second one is used for
-            if patient['timepoint'].lower() == 'baseline' and patient['repeat'] == 0:
+            # second one is used for... point raised with Dalila
+            if patient['timepoint'].lower() == 'baseline' and patient['repeat'] == 1:
                 continue
 
             eye = _normalise_eye(patient['Eye'])
@@ -78,24 +80,24 @@ class FundusRegistrator:
                                  'exam_id': patient['ExamID'],
                                  'eye': patient['Eye'],
                                  'timepoint': patient['timepoint'],
-                                 'mp_still': patient['scan_path'],
-                                 'stimuli': patient['computed_stim_values'],
-                                 'slo_file': slo['slo_fundus_file'],
-                                 'ez_rpe_map': slo['ez_rpe_map'],
-                                 'rpe_bm_map': slo['rpe_bm_map']})
+                                 'mp_still_path': patient['mp_still_path'],
+                                 'stimuli': patient['stimuli'],
+                                 'slo_path': slo['slo_path'],
+                                 'ez_rpe_map_path': slo['ez_rpe_map_path'],
+                                 'rpe_bm_map_path': slo['rpe_bm_map_path']})
 
-        return oct_mp_pairs
+        return sorted(oct_mp_pairs, key=itemgetter('patient_id'))
 
-    def mp_oct_fundus_registration(self, mp_oct_pairs):
+    def mp_oct_fundus_registration(self, mp_oct_pairs, see_reg_matches=False):
         font = FontProperties(fname=self.aavb_font, size=14)
         font_stroke = [pe.withStroke(linewidth=1, foreground='black')]
         registered_pairs = []
 
-        for pair in mp_oct_pairs:
+        for pair in dict(sorted(mp_oct_pairs)):
 
-            mp_img = Image.open(pair['mp_still']).transpose(Image.Transpose.ROTATE_90)
+            mp_img = Image.open(pair['mp_still_path']).transpose(Image.Transpose.ROTATE_90)
             mp_img = _to_uint8(np.array(mp_img))
-            slo_img = _to_uint8(np.array(Image.open(pair['slo_file'])))
+            slo_img = _to_uint8(np.array(Image.open(pair['slo_path'])))
 
             # register MP to OCT SLO using the 'Retinalysis-registration' module - see runner.py call for Github link
             registrator = Registration(max_rotation_deg=10)
@@ -106,7 +108,7 @@ class FundusRegistrator:
             transform_summary = f'Registration based on {n_matches} matched points' if n_matches else 'Registration FAILED'
             print(f"{pair['exam_id']} {pair['timepoint']}: {transform_summary}")
 
-            # warp the MP image into the SLO's pixel frame (same size as the SLO)
+            # warp the MP image into the SLO'stim pixel frame (same size as the SLO)
             mp_warped = transform.warp(mp_img, slo_img.shape[:2])
 
             # create a 2 plot figure, showing the before and after registration
@@ -120,9 +122,12 @@ class FundusRegistrator:
             ax2.set_title(f'After registration', fontproperties=font)
             ax2.axis('off')
 
+            if see_reg_matches:
+                plot_matches(registrator)
+
             # add AAVBio font and add a stroke to the cyan and red label text
             fig.text(0.99, 0.94, 'MP scan (transformed)', color='#00FFFF', fontproperties=font, ha='right', va='bottom', path_effects=font_stroke)
-            fig.text(0.99, 0.91, 'OCT scan (fixed)', color='#FF0000', fontproperties=font, ha='right', va='bottom', path_effects=font_stroke)
+            fig.text(0.99, 0.91, 'OCT scan (fixed)', color='#FF0000', fontproperties=font, ha='right', va='bottom')
 
             # print the figure title as well as the scale and rotation values of the mp scan about the centre point of the image
             fig.suptitle(f"Patient: {pair['patient_id']} - MP_Exam_ID: {pair['exam_id']} - {pair['eye']} Eye - {pair['timepoint']}", font=font, fontsize=14)
@@ -130,6 +135,10 @@ class FundusRegistrator:
             fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.07, wspace=0.02)
             plt.show()
 #
+            transf_coords = transform.apply(np.array([[stim['px_x'], stim['px_y']] for stim in pair['stimuli']]))
+            for stim, (t_x, t_y) in zip(pair['stimuli'], transf_coords):
+                stim.update({'transf_px_x': float(t_x), 'transf_px_y': float(t_y)})
+
             # Keep the transform data and the prepared images (i.e. transformed 8-bit MP scan and single channel SLO) for the final overlay
             if n_matches:
                 registered_pairs.append({**pair,'transform_data': transform,'mp_img': mp_img,'slo_img': _to_gray(slo_img),'transform_summary': transform_summary})

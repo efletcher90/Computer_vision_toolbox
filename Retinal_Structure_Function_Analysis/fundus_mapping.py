@@ -4,7 +4,7 @@ import re
 import math
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
-from mp_oct_enums_helpers import _to_uint8, _stim_text_hex
+from data_enums_helpers import _to_uint8, _stim_text_hex
 
 class MicroperimetryParser:
     def __init__(self, mp_dir, metadata_keys):
@@ -23,8 +23,9 @@ class MicroperimetryParser:
                          key=lambda f: int(re.search(r'_V(\d+)', os.path.basename(f)).group(1)))
 
         # get the patient id from the file basename, just split at the first underscore. This is then assigned to the final dict
-        patient_id = os.path.basename(folders[-1]).split("_")[0]
+
         for f in folders:
+            patient_id = os.path.basename(f).split("_")[0]
             for dirpath, _, filenames in os.walk(f):
                 # gather lower case filenames in folder
                 filenames = {files.lower(): files for files in filenames}
@@ -47,17 +48,18 @@ class MicroperimetryParser:
                     png_name = filenames.get('stillpicture.png')
                     png_path = os.path.join(dirpath, png_name)
 
-                    mp_data.append({'xml_file':xml_path, 'scan_img':png_path, 'timepoint':visit_timepoint})
+                    mp_data.append({'xml_file':xml_path, 'mp_still_path':png_path, 'timepoint':visit_timepoint, 'patient_id': patient_id})
 
-        return mp_data, patient_id
+        return mp_data
 
-    def parse_mp_xml_data(self, xml_files, patient_id):
+    def parse_mp_xml_data(self, xml_files):
         all_xml_data = []
 
-        for x in xml_files:
-            xml_path = x['xml_file']
-            png_path = x['scan_img']
-            timepoint = x['timepoint']
+        for mp_file in xml_files:
+            xml_path = mp_file['xml_file']
+            png_path = mp_file['mp_still_path']
+            timepoint = mp_file['timepoint']
+            patient_id = mp_file['patient_id']
 
             xml_dict = {}
             stim_dict = {}
@@ -67,14 +69,14 @@ class MicroperimetryParser:
                 raw_bytes = f.read()
                 mp_data = xmltodict.parse(raw_bytes, force_list=("Stimulus",))
 
-                # parsing the .xml structure w/ xmltodict module. It creates stim_key=stimulus_id and stim_value=(final_intensity, ray, angle_deg)
+                # parsing the .xml structure w/ xmltodict module. It creates stim_key=stimulus and stim_value=(final_intensity, ray, angle_deg)
                 stimulus_data = mp_data["MitProjection"]["Stimuli"]["Stimulus"]
-                for stimulus_id in stimulus_data:
+                for stimulus in stimulus_data:
                     # need to add a zero to stimulus ids lower than 10, so that sorted() works properly
-                    stim_key = f"stimulus_{int(stimulus_id['@id']):02d}"
+                    stim_key = f"stimulus_{int(stimulus['@id']):02d}"
                     # values are a list of db intensity, ray and angle_deg, in order.
                     # Cartesian positioning used to remap the coordinates from ray and angle_deg - had to seek help here
-                    stim_value = [int(stimulus_id["@final_intensity"]), float(stimulus_id["@ray"]), float(stimulus_id["@angle_deg"])]
+                    stim_value = [int(stimulus["@final_intensity"]), float(stimulus["@ray"]), float(stimulus["@angle_deg"])]
                     stim_dict[stim_key] = stim_value
 
             m_data = mp_data["MitProjection"]["Header"]
@@ -87,7 +89,7 @@ class MicroperimetryParser:
             sorted_stim_dict = dict(sorted(stim_dict.items()))
 
             # add patient metadata k:v pairs to xml_dict
-            xml_dict.update({'patient_id':patient_id, 'scan_path':png_path, 'timepoint':timepoint})
+            xml_dict.update({'patient_id':patient_id, 'mp_still_path':png_path, 'timepoint':timepoint})
             xml_dict.update({k: m_data[k] for k in self.metadata_keys if k in m_data})
 
             # the sorted stim data is added after the patient metadata so that the original order of the enum list is kept at the start of the dict
@@ -98,13 +100,13 @@ class MicroperimetryParser:
         return all_xml_data
 
 class MicroperimetryCoordinateCalculator:
-    def __init__(self, patient_data):
-        self.patient_data = patient_data
+    def __init__(self, exams):
+        self.exams = exams
 
     def calculate_pixel_coordinates(self):
-        for patient in self.patient_data:
+        for patient in self.exams:
             # check and find dims of scan image (these should be 1536x1536 pixels - i.e. typical b-scan dims)
-            img_path = patient["scan_path"]
+            img_path = patient['mp_still_path']
 
             with Image.open(img_path) as img:
                 width, height = img.size
@@ -150,18 +152,18 @@ class MicroperimetryCoordinateCalculator:
                 px_y = centre_y - (ray * math.sin(angle_rad) * scale_y)
 
                 computed_stim_values.append({
-                    "id": stim_keys,
+                    "stimulus_id": stim_keys,
                     "sensitivity_db": sensitivity,
                     "px_x": px_x,
                     "px_y": px_y,
                 })
-            patient['computed_stim_values'] = computed_stim_values
+            patient['stimuli'] = computed_stim_values
 
-        return self.patient_data
+        return self.exams
 
 class FundusOverlayRenderer:
-    def __init__(self, patient_data, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font):
-        self.patient_data = patient_data
+    def __init__(self, exams, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font):
+        self.exams = exams
         self.colour_map = colour_map
         self.mp_dir = mp_dir
         self.output_dir = output_dir
@@ -173,9 +175,9 @@ class FundusOverlayRenderer:
         save_dir = os.path.join(self.output_dir, f"Untransformed_MP_projections{self.timestamp}")
         os.makedirs(save_dir, exist_ok=True)
 
-        for patient in self.patient_data:
+        for patient in self.exams:
             # open the scan image in RGB, assign H and W (these should be 1536x1536 pixels - i.e. typical b-scan dims)
-            img_path = patient["scan_path"]
+            img_path = patient['mp_still_path']
             img = Image.open(img_path)
             arr = np.array(img, dtype=np.uint16)
             arr= _to_uint8(arr)
@@ -191,7 +193,7 @@ class FundusOverlayRenderer:
             radius = 8
 
             # gather the calculated pixel and sensitivity info
-            for stim in patient.get("computed_stim_values", []):
+            for stim in patient.get('stimuli', []):
                 px_x = stim["px_x"]
                 px_y = stim["px_y"]
                 sensitivity = stim["sensitivity_db"]
@@ -220,11 +222,11 @@ class FundusOverlayRenderer:
             print(f"Saved: {save_path}")
             img.save(save_path)
 
-    def overlay_thickness_maps_to_oct(self, registration_data):
+    def overlay_thickness_maps_to_oct(self, registered_pairs):
         save_dir = os.path.join(self.output_dir, f"OCT_thickness_overlays_{self.timestamp}")
         os.makedirs(save_dir, exist_ok=True)
 
-        for pair in registration_data:
+        for pair in registered_pairs:
             image_name = f"{pair['patient_id']}_{pair['exam_id']}_{pair['eye']}_{pair['timepoint']}"
 
             # one overlay per map: EZ-RPE map on the SLO and RPE-BM map on the SLO
@@ -248,24 +250,15 @@ class FundusOverlayRenderer:
         os.makedirs(save_dir, exist_ok=True)
 
         for pair in registered_pairs:
-            transform = pair['transform_data']
-
-            # transform the stim coordinates from the MP still into the SLO pixel frame
             stims = pair['stimuli']
-
-            transf_stim_coords = transform.apply(np.array([[s['px_x'], s['px_y']] for s in stims]))
-
-            # add the transformed x, y coordinates to the registration_data to be carried to the evaluations later
-            for data, (t_x, t_y) in zip(stims, transf_stim_coords):
-                data.update({'transf_px_x':t_x, 'transf_px_y':t_y})
 
             # draw on each thickness map composite, found in the pair>thickness_map_overlays
             for label, canvas in pair.get('thickness_map_overlays', {}).items():
-
                 draw = ImageDraw.Draw(canvas)
 
                 # draw the transformed stimuli, colour coded by stim sensitivity
-                for stim, (px_x, px_y) in zip(stims, transf_stim_coords):
+                for stim in stims:
+                    px_x, px_y  = stim['transf_px_x'], stim['transf_px_y']
                     sensitivity = stim['sensitivity_db']
                     colour_key = "<0" if sensitivity < 0 else str(sensitivity)
 

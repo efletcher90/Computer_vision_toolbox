@@ -6,8 +6,8 @@ from operator import itemgetter
 from PIL import ImageDraw
 import math
 from pathlib import Path
+from scipy.ndimage import binary_opening, binary_fill_holes, label
 import cv2
-from scipy.ndimage import binary_opening, distance_transform_edt
 from matplotlib.colors import ListedColormap
 import matplotlib.pyplot as plt
 from matplotlib.font_manager import FontProperties
@@ -23,7 +23,7 @@ OCT_DIR = str(PATH_START/Path(r'OCT_Cleveland_masks'))
 EZ_LUT = str(PATH_START/Path(r'EZ_RPE_scalebar_LUT.csv'))
 RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
 
-AAVB_FONT = r"C:\Users\EdFletcher\PycharmProjects\Computer_vision_toolbox\Image_transformation\Supporting_data\PPNeueMachina-PlainRegular.otf"
+AAVB_FONT = r"C:\Users\EdFletcher\PycharmProjects\Computer_vision_toolbox\Retinal_Structure_Function_Analysis\Supporting_data\PPNeueMachina-PlainRegular.otf"
 AAVB_DRKGRN, AAVB_LITGRN = ["#00443E", "#BBFFAF"]
 
 # wanted keys to patient metadata stored in 'projection.xml' dict
@@ -70,21 +70,21 @@ def _normalise_eye(eye):
 
 # mp data can have 2 recordings per eye at a timepoint e.g. for baseline data.
 # So, loop through the exams in date order, with the first test at a visit being numbered 1 (under 'repeat' k:v)
-def _number_multiple_recordings_at_timepoint(patient_data):
+def _number_multiple_recordings_at_timepoint(exams):
     counts = {}
-    for patient in sorted(patient_data, key=itemgetter('DateTime')):
+    for patient in sorted(exams, key=itemgetter('DateTime')):
         key = (patient['patient_id'], patient['Eye'], patient['timepoint'])
         counts[key] = counts.get(key, 0) + 1
         patient['repeat'] = counts[key]
 
-    return patient_data
+    return exams
 
 def _stim_text_hex(d):
     # white text on the dark ellipses is fine, but not so good on the light ones -- this switches the number colour
     stim_hex_value = "#000000" if d > 2 else "#FFFFFF"
     return stim_hex_value
 
-def _rgb_to_thickness(map_img, lut_csv, max_rgb_thickness=30):
+def _rgb_to_thickness(map_img, lut_csv, max_colour_thickness=30):
    # use csv to open the lut_csv corresponding to the thickness:colour mapping from Cleveland
     with open(lut_csv, newline='', encoding='utf-8') as lut_csv:
         rows = [{k.strip(): v for k, v in row.items()} for row in csv.DictReader(lut_csv)]
@@ -104,10 +104,10 @@ def _rgb_to_thickness(map_img, lut_csv, max_rgb_thickness=30):
         distances = np.linalg.norm(colours[:, None, :].astype(float) - lut_rgb[None, :, :], axis=2)
         values = lut_um[distances.argmin(axis=1)]
 
-        # Register any pixel that has a corresponding thickness greater than the max_rgb_thickness variable to NaN
+        # Register any pixel that has a corresponding thickness greater than the max_colour_thickness variable to NaN
         # This way these will not be overlaid onto the final SLO image. We're not interested in any thicknesses that are
         # greater than ~30um... this is the current parameter for the helper fn
-        values[distances.min(axis=1) > max_rgb_thickness] = np.nan
+        values[distances.min(axis=1) > max_colour_thickness] = np.nan
 
         # return the map png as well as the thickness map, both as ndarrays --- stored together as a tuple
         return rgb_img, values[inverse.ravel()].reshape(rgb_img.shape[:2])
@@ -119,9 +119,15 @@ def _mp_matplotlib_colourmap():
 
     return mp_cmap
 
-def _clean_mask(thickness, max_um):
-    # pixels at or below max_um are removed. i.e. NaN (outside the scan). These can be flecks, and atm, aren't being looked at
-    return binary_opening(np.nan_to_num(thickness, nan=999) <= max_um, iterations=3)
+# pixels at or below max_um are removed. Also, NaN = outside the scan, never kept.
+# Inner holes, such as those of foveal sparing, are filled in for contouring purposes. Despeckling also occurs for the 'disrupted' ez.
+def _clean_mask(thickness, max_um, fill_holes=False, min_patch_px=380):
+    mask = binary_opening(np.nan_to_num(thickness, nan=999) <= max_um, iterations=3)
+    return binary_fill_holes(mask) if fill_holes else mask
+
+# one row per stimulus per visit: the scan's identifiers plus everything stored on that stimulus
+def _stimulus_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint')):
+    return [{**{k: scan[k] for k in scan_keys}, **stim} for scan in registered_pairs for stim in scan['stimuli']]
 
 # ------- debugging functions ------------------
 #to QC check the overlay of mp stim points and the png still image provided. Compare to the PDFs in the respective folders
@@ -140,7 +146,7 @@ def _test_grid_centres(patient, out_dir="grid_centre_tests"):
         "bl_prl_swap_neg": (grid("baselinePRLY_pix"), -grid("baselinePRLX_pix")),
 
     }
-    arr = np.array(Image.open(patient["scan_path"]), dtype=np.uint16)
+    arr = np.array(Image.open(patient['mp_still_path']), dtype=np.uint16)
     base = Image.fromarray((arr >> 8).astype(np.uint8)).convert("RGB")
     width, height = base.size
     scale = width / grid("fieldDegreesX")
@@ -165,13 +171,13 @@ def _test_grid_centres(patient, out_dir="grid_centre_tests"):
             img.save(os.path.join(out_dir, f"{patient.get('ExamID')}_{name}_{ylabel}.png"))
 
 # debugging output for alignment of the ez and rpe structure hulls on the gs slo still at visit timepoints
-def _ez_and_rpe_maps_on_slo_img(registration_data):
+def _ez_and_rpe_maps_on_slo_img(registered_pairs):
     font = FontProperties(fname=AAVB_FONT, size=10)
-    for scan in registration_data:
+    for scan in registered_pairs:
         plt.figure(figsize=(6, 6))
         plt.imshow(scan['slo_img'], cmap='gray')
-        plt.contour(np.nan_to_num(scan['ez_px_thicknesses'][1], nan=99), levels=[0.5, 1.5], colors='red', alpha=0.3)
-        plt.contour(np.nan_to_num(scan['rpe_px_thicknesses'][1], nan=99), levels=[0.5, 1.5], colors='blue', alpha=0.3)
+        plt.contour(_clean_mask(scan['ez_thickness_map'][1], 0.5), levels=[0.5], colors='red')
+        plt.contour(_clean_mask(scan['rpe_thickness_map'][1], 0.5), levels=[0.5], colors='blue')
         plt.text(0.03, 0.07, 'EZ loss (EZ–RPE @ 0 µm)', color='red', transform=plt.gca().transAxes)
         plt.text(0.03, 0.03, 'RPE loss (RPE–BM @ 0 µm)', color='blue', transform=plt.gca().transAxes)
         plt.grid(alpha=0.3, color='white')
@@ -180,20 +186,10 @@ def _ez_and_rpe_maps_on_slo_img(registration_data):
         plt.title(f"{scan['patient_id']}: EZ_and_RPE_boundaries_{scan['exam_id']}_{scan['eye']}_{scan['timepoint']}", font=font)
         plt.show()
 
-# Adds each stim loci distance from the EZ-loss border(negative inside the lesion)
-def _retinal_layer_distance_to_loci(registration_data, retinal_layer, ez_loss_um=0.5):
-    for scan in registration_data:
-        lesion = _clean_mask(scan[retinal_layer][1], ez_loss_um)
-        # Euclidean distance transform
-        signed = np.where(lesion, -distance_transform_edt(lesion), distance_transform_edt(~lesion))
-        for s in scan['stimuli']:
-            s[f'{retinal_layer}_dist'] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
-    return registration_data
-
-def _offset_test(registration_data, max_shift=100, step=5):
+def _offset_test(registered_pairs, max_shift=100, step=5):
     # correlation of EZ thickness with sensitivity for the stimulus grid shifted by (dx, dy) px; best should be ~(0, 0)
-    for scan in registration_data:
-        ez = scan['ez_px_thicknesses'][1]
+    for scan in registered_pairs:
+        ez = scan['ez_thickness_map'][1]
         scores = {}
         for dx in range(-max_shift, max_shift + 1, step):
             for dy in range(-max_shift, max_shift + 1, step):
