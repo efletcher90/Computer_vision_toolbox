@@ -6,16 +6,17 @@ from operator import itemgetter
 from PIL import ImageDraw
 import math
 from pathlib import Path
-from scipy.ndimage import binary_opening, binary_fill_holes, label
+from scipy.ndimage import binary_opening, binary_closing, binary_fill_holes, label, gaussian_filter
 import cv2
 from matplotlib.colors import ListedColormap
-import matplotlib.pyplot as plt
-from matplotlib.font_manager import FontProperties
 
 # --- Enums -------- #
 # dir for mp and oct data
-PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
+# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
 # OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
+
+# for dev work, limited input examples
+PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
 OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
 
 MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
@@ -63,9 +64,9 @@ def _normalise_eye(eye):
     # Standardises either OS/OD or left/right across the datasets/images
     e = str(eye).strip().lower()
     if e in ('left', 'l', 'os'):
-        return 'Left'
+        return 'OS'
     if e in ('right', 'r', 'od'):
-        return 'Right'
+        return 'OD'
     return e
 
 # mp data can have 2 recordings per eye at a timepoint e.g. for baseline data.
@@ -121,9 +122,27 @@ def _mp_matplotlib_colourmap():
 
 # pixels at or below max_um are removed. Also, NaN = outside the scan, never kept.
 # Inner holes, such as those of foveal sparing, are filled in for contouring purposes. Despeckling also occurs for the 'disrupted' ez.
-def _clean_mask(thickness, max_um, fill_holes=False, min_patch_px=380):
+def _clean_mask(thickness, max_um, smooth_sigma_px=0, close_gaps_px=8):
     mask = binary_opening(np.nan_to_num(thickness, nan=999) <= max_um, iterations=3)
-    return binary_fill_holes(mask) if fill_holes else mask
+
+    # label takes an array-like object and non-zero values in 'mask' are features and zero values are background
+    labels, n_patches = label(mask)
+
+    if n_patches:
+        # create 1D array that argmax can select the largest patch from i.e. the lesion or ez disruption
+        patch_sizes = np.bincount(labels.ravel())
+        # 'label 0' is everything outside the patches and not the main lesion contour/map
+        patch_sizes[0] = 0
+        mask = labels == patch_sizes.argmax()
+
+    mask = binary_closing(mask, iterations=close_gaps_px)
+    mask = binary_fill_holes(mask)
+
+    # add a fine gaussian smoothing filter
+    if smooth_sigma_px:
+        mask = gaussian_filter(mask.astype(float), sigma=smooth_sigma_px) > 0.5
+
+    return mask
 
 # one row per stimulus per visit: the scan's identifiers plus everything stored on that stimulus
 def _stimulus_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint')):
@@ -131,8 +150,10 @@ def _stimulus_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye',
 
 # ------- debugging functions ------------------
 #to QC check the overlay of mp stim points and the png still image provided. Compare to the PDFs in the respective folders
-def _test_grid_centres(patient, out_dir="grid_centre_tests"):
-    os.makedirs(out_dir, exist_ok=True)
+def _test_grid_centres(patient, out_dir, timestamp):
+    save_dir = os.path.join(out_dir, f'test_grid_centres_{timestamp}')
+    os.makedirs(save_dir, exist_ok=True)
+
     grid = lambda k: float(patient.get(k, 0))
     candidates = {
         "image_centre":   (0, 0),
@@ -168,23 +189,7 @@ def _test_grid_centres(patient, out_dir="grid_centre_tests"):
                 col = DB_COLOUR_VALUES["<0" if db < 0 else str(db)]
                 draw.ellipse([x - 5, y - 5, x + 5, y + 5], fill=col)
 
-            img.save(os.path.join(out_dir, f"{patient.get('ExamID')}_{name}_{ylabel}.png"))
-
-# debugging output for alignment of the ez and rpe structure hulls on the gs slo still at visit timepoints
-def _ez_and_rpe_maps_on_slo_img(registered_pairs):
-    font = FontProperties(fname=AAVB_FONT, size=10)
-    for scan in registered_pairs:
-        plt.figure(figsize=(6, 6))
-        plt.imshow(scan['slo_img'], cmap='gray')
-        plt.contour(_clean_mask(scan['ez_thickness_map'][1], 0.5), levels=[0.5], colors='red')
-        plt.contour(_clean_mask(scan['rpe_thickness_map'][1], 0.5), levels=[0.5], colors='blue')
-        plt.text(0.03, 0.07, 'EZ loss (EZ–RPE @ 0 µm)', color='red', transform=plt.gca().transAxes)
-        plt.text(0.03, 0.03, 'RPE loss (RPE–BM @ 0 µm)', color='blue', transform=plt.gca().transAxes)
-        plt.grid(alpha=0.3, color='white')
-        plt.xlabel('pixels')
-        plt.ylabel('pixels')
-        plt.title(f"{scan['patient_id']}: EZ_and_RPE_boundaries_{scan['exam_id']}_{scan['eye']}_{scan['timepoint']}", font=font)
-        plt.show()
+            img.save(os.path.join(save_dir, f"{patient['patient_id']}_{patient.get('ExamID')}_{name}_{ylabel}.png"))
 
 def _offset_test(registered_pairs, max_shift=100, step=5):
     # correlation of EZ thickness with sensitivity for the stimulus grid shifted by (dx, dy) px; best should be ~(0, 0)

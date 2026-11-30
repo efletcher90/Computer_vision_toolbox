@@ -4,7 +4,7 @@ import re
 import math
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
-from data_enums_helpers import _to_uint8, _stim_text_hex
+from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye
 
 class MicroperimetryParser:
     def __init__(self, mp_dir, metadata_keys):
@@ -91,6 +91,8 @@ class MicroperimetryParser:
             # add patient metadata k:v pairs to xml_dict
             xml_dict.update({'patient_id':patient_id, 'mp_still_path':png_path, 'timepoint':timepoint})
             xml_dict.update({k: m_data[k] for k in self.metadata_keys if k in m_data})
+            # get the OS and OD version of left and right eye, for continuity
+            xml_dict['Eye'] = _normalise_eye(xml_dict['Eye'])
 
             # the sorted stim data is added after the patient metadata so that the original order of the enum list is kept at the start of the dict
             xml_dict.update(sorted_stim_dict)
@@ -115,12 +117,18 @@ class MicroperimetryCoordinateCalculator:
                 scale_x = width / float(patient['fieldDegreesX'])
                 scale_y = height / float(patient['fieldDegreesY'])
 
-                # find grid centre then...
-                # OS images appear to have the grid sitting at the 'baseline PRL' (0,0 for baseline exams). OD not so.
-                centre_x, centre_y = width / 2.0, height / 2.0
-                if str(patient['Eye']).strip().lower() in ('left', 'l', 'os'):
-                    centre_x += float(patient["baselinePRLX_pix"])
-                    centre_y += float(patient["baselinePRLY_pix"])
+                # # find grid centre then...
+                # # OS images appear to have the grid sitting at the 'baseline PRL' (0,0 for baseline exams).
+                # For some reason the OD does not, but this is only for patient 20101-01_OD
+
+                # centre_x, centre_y = width / 2.0, height / 2.0
+                # if str(patient['Eye']).strip().lower() in ('left', 'l', 'os'):
+                #     centre_x += float(patient["baselinePRLX_pix"])
+                #     centre_y += float(patient["baselinePRLY_pix"])
+
+                # grid sits at the baseline PRL (0,0 for baseline exams) -- checked on both patients' OS and OD exams
+                centre_x = width / 2.0 + float(patient["baselinePRLX_pix"])
+                centre_y = height / 2.0 + float(patient["baselinePRLY_pix"])
 
             # apply the manual centre offset, if used... seemingly not used in the xml files I have
             centre_x += float(patient["fixationCenterX"]) * scale_x
@@ -168,7 +176,7 @@ class FundusOverlayRenderer:
         self.mp_dir = mp_dir
         self.output_dir = output_dir
         self.timestamp = folder_timestamp
-        self.font = ImageFont.truetype(aavb_font, 36)
+        self.aavb_font = ImageFont.truetype(aavb_font, 36)
 
     def draw_mp_data_to_maia_scan(self):
         # timestamp the output folder for reconstruction
@@ -216,7 +224,7 @@ class FundusOverlayRenderer:
 
             # add image identifier and save in output directory
             image_name = f"{p_id}_{exam_id}_{eye}"
-            draw.text((1004, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.font)
+            draw.text((1004, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.aavb_font)
             save_path = os.path.join(save_dir, f"{image_name}_untransformed_MP_overlay.png")
 
             print(f"Saved: {save_path}")
@@ -238,7 +246,7 @@ class FundusOverlayRenderer:
             for label, img in pair['thickness_map_overlays'].items():
                 # copy so the stored overlay stays clean for the stimulus overlay step
                 img = img.copy()
-                ImageDraw.Draw(img).text((img.width - 20, 20), f"{image_name} - {label} 0-30um", fill="#FFFFFF", anchor="ra", font=self.font)
+                ImageDraw.Draw(img).text((img.width - 20, 20), f"{image_name} - {label} 0-30um", fill="#FFFFFF", anchor="ra", font=self.aavb_font)
 
                 save_path = os.path.join(save_dir, f"{image_name}_{label}_thickness_overlay.png")
                 img.save(save_path)
@@ -266,8 +274,8 @@ class FundusOverlayRenderer:
                     draw.text((px_x, px_y), str(sensitivity), fill=_stim_text_hex(sensitivity), anchor="mm", font_size=22)
 
                 # image identifier and save
-                image_name = f"{pair['patient_id']}_{pair['eye']}Eye_{label}_{pair['timepoint']}"
-                draw.text((canvas.width - 20, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.font)
+                image_name = f"{pair['patient_id']}_{pair['eye']}_{label}_{pair['timepoint']}"
+                draw.text((canvas.width - 20, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.aavb_font)
                 save_path = os.path.join(save_dir, f"{image_name}_MP_OCT_transformed.png")
 
                 canvas.save(save_path)

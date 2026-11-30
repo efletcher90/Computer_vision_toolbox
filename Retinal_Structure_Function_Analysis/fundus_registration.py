@@ -4,8 +4,6 @@ import csv
 import json
 from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8
 from matplotlib import pyplot as plt
-from matplotlib.font_manager import FontProperties
-import matplotlib.patheffects as pe
 import numpy as np
 from rtnls_registration import Registration
 from rtnls_registration.utils import plot_matches
@@ -89,11 +87,9 @@ class FundusRegistrator:
         return sorted(oct_mp_pairs, key=itemgetter('patient_id'))
 
     def mp_oct_fundus_registration(self, mp_oct_pairs, see_reg_matches=False):
-        font = FontProperties(fname=self.aavb_font, size=14)
-        font_stroke = [pe.withStroke(linewidth=1, foreground='black')]
         registered_pairs = []
 
-        for pair in dict(sorted(mp_oct_pairs)):
+        for pair in mp_oct_pairs:
 
             mp_img = Image.open(pair['mp_still_path']).transpose(Image.Transpose.ROTATE_90)
             mp_img = _to_uint8(np.array(mp_img))
@@ -115,23 +111,23 @@ class FundusRegistrator:
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6.4))
 
             ax1.imshow(_red_cyan(_to_gray(slo_img), _to_gray(mp_img)))
-            ax1.set_title(f'Before registration', fontproperties=font)
+            ax1.set_title(f'Before registration', fontproperties=self.aavb_font)
             ax1.axis('off')
 
             ax2.imshow(_red_cyan(_to_gray(slo_img), _to_gray(mp_warped)))
-            ax2.set_title(f'After registration', fontproperties=font)
+            ax2.set_title(f'After registration', fontproperties=self.aavb_font)
             ax2.axis('off')
 
             if see_reg_matches:
                 plot_matches(registrator)
 
             # add AAVBio font and add a stroke to the cyan and red label text
-            fig.text(0.99, 0.94, 'MP scan (transformed)', color='#00FFFF', fontproperties=font, ha='right', va='bottom', path_effects=font_stroke)
-            fig.text(0.99, 0.91, 'OCT scan (fixed)', color='#FF0000', fontproperties=font, ha='right', va='bottom')
+            fig.text(0.99, 0.94, 'MP scan (transformed)', color='#00FFFF', fontproperties=self.aavb_font, ha='right', va='bottom')
+            fig.text(0.99, 0.91, 'OCT scan (fixed)', color='#FF0000', fontproperties=self.aavb_font, ha='right', va='bottom')
 
             # print the figure title as well as the scale and rotation values of the mp scan about the centre point of the image
-            fig.suptitle(f"Patient: {pair['patient_id']} - MP_Exam_ID: {pair['exam_id']} - {pair['eye']} Eye - {pair['timepoint']}", font=font, fontsize=14)
-            fig.text(0.5, 0.02, transform_summary, ha='center', va='bottom', font=font, fontsize=14)
+            fig.suptitle(f"Fundus registration: {pair['patient_id']}-{pair['eye']}_{pair['timepoint']}_ExamID: {pair['exam_id']}", font=self.aavb_font, fontsize=14)
+            fig.text(0.5, 0.02, transform_summary, ha='center', va='bottom', font=self.aavb_font, fontsize=14)
             fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.07, wspace=0.02)
             plt.show()
 #

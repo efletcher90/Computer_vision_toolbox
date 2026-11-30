@@ -5,19 +5,22 @@ from Retinal_Structure_Function_Analysis.structure_function_stats import Structu
 from Retinal_Structure_Function_Analysis.structure_function_evaluation import StructureFunctionAnalysis
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
                                                                     _test_grid_centres, _number_multiple_recordings_at_timepoint,
-                                                                    AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG, _ez_and_rpe_maps_on_slo_img,
+                                                                    AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
                                                                     _stimulus_table)
 import os
 import time
 import pandas as pd
+from matplotlib.font_manager import FontProperties
 
-def main(run_debug_checks=True):
+def main(debug_grid_checks=False):
     timestamp=time.strftime("%Y-%m-%d_%H%M")
+    aavb_font = FontProperties(fname=AAVB_FONT, size=10)
 
     # Create mp_parser instance to gather microperimetry (mp) data from the xml files
     mp_parser = MicroperimetryParser(MP_DIR, METADATA_KEYS)
     mp_files = mp_parser.get_mp_list()
     exams = mp_parser.parse_mp_xml_data(mp_files)
+
     # add a counter to the baseline mp recordings to distinguish the duplicates. Only use one for registration
     exams = _number_multiple_recordings_at_timepoint(exams)
 
@@ -26,13 +29,14 @@ def main(run_debug_checks=True):
     exams_with_coords = coord_calculator.calculate_pixel_coordinates()
 
     # This call is used to check for the centre grid points during debugging
-    if run_debug_checks:
-        for patient in exams:
-            _test_grid_centres(patient)
+    if debug_grid_checks:
+        print("Running grid centre tests...")
+        for exam in exams:
+            _test_grid_centres(exam, OUTPUT_DIR, timestamp)
 
     # Transform MP still image to OCT SLO using Retinalysis-registration
     # # https://github.com/Eyened/retinalysis-registration
-    registrator = FundusRegistrator(exams_with_coords, OCT_DIR, OUTPUT_DIR, AAVB_FONT, timestamp)
+    registrator = FundusRegistrator(exams_with_coords, OCT_DIR, OUTPUT_DIR, aavb_font, timestamp)
     oct_files = registrator.get_oct_list()
     mp_oct_pairs = registrator.match_oct_with_mp(oct_files)
 
@@ -45,19 +49,18 @@ def main(run_debug_checks=True):
     overlay_renderer.draw_mp_data_to_maia_scan()
     registered_pairs = registrator.mp_oct_fundus_registration(mp_oct_pairs, see_reg_matches=False)
 
-    thickness_mapper = OctThicknessMapper(registered_pairs, EZ_LUT, RPE_LUT)
+    thickness_mapper = OctThicknessMapper(registered_pairs, EZ_LUT, RPE_LUT, aavb_font)
     thickness_mapper.get_pixel_thickness_values()
 
-    # check: EZ-loss outline on each SLO (thickness maps must line up with the SLO)
-    if run_debug_checks:
-        _ez_and_rpe_maps_on_slo_img(registered_pairs)
+    # EZ-loss outline on each SLO (thickness maps must line up with the SLO)
+    thickness_mapper.raw_layer_loss_maps_to_slo()
 
     thickness_mapper.overlay_rgb_maps()
 
     overlay_renderer.overlay_thickness_maps_to_oct(registered_pairs)
     overlay_renderer.overlay_transformed_stim_ellipses_to_oct(registered_pairs)
 
-    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, OUTPUT_DIR)
+    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, OUTPUT_DIR, aavb_font)
     sf_analysis.measure_thickness_at_stimulus_loci()
 
     ez_perilesion_sf = sf_analysis.perilesion_function_mapping(retinal_layer='ez_thickness_map')

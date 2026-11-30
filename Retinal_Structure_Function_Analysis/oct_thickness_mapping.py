@@ -1,12 +1,15 @@
 from data_enums_helpers import _rgb_to_thickness
 import numpy as np
 from PIL import Image
+from data_enums_helpers import _clean_mask
+import matplotlib.pyplot as plt
 
 class OctThicknessMapper:
-    def __init__(self, registered_pairs, ez_lut_csv, rpe_lut_csv):
+    def __init__(self, registered_pairs, ez_lut_csv, rpe_lut_csv, aavb_font):
         self.registered_pairs = registered_pairs
         self.ez_lut_csv = ez_lut_csv
         self.rpe_lut_csv = rpe_lut_csv
+        self.aavb_font = aavb_font
 
     def get_pixel_thickness_values(self):
         ez_thickness_values = []
@@ -27,6 +30,21 @@ class OctThicknessMapper:
             pair.update({'ez_thickness_map': ez_values, 'rpe_thickness_map': rpe_values})
 
         return ez_thickness_values, rpe_thickness_values
+
+    # alignment of the ez and rpe structure hulls on the gs slo still img at visit timepoints
+    def raw_layer_loss_maps_to_slo(self):
+        for pair in self.registered_pairs:
+            plt.figure(figsize=(6, 6))
+            plt.imshow(pair['slo_img'], cmap='gray')
+            plt.contour(_clean_mask(pair['ez_thickness_map'][1], 0.5), levels=[0.5], colors='red')
+            plt.contour(_clean_mask(pair['rpe_thickness_map'][1], 0.5), levels=[0.5], colors='blue')
+            plt.text(0.03, 0.07, 'EZ loss (EZ–RPE @ 0 µm)', color='red', transform=plt.gca().transAxes)
+            plt.text(0.03, 0.03, 'RPE loss (RPE–BM @ 0 µm)', color='blue', transform=plt.gca().transAxes)
+            plt.grid(alpha=0.3, color='white')
+            plt.xlabel('pixels')
+            plt.ylabel('pixels')
+            plt.title(f"Raw EZ/RPE boundaries: {pair['patient_id']}-{pair['eye']}_{pair['timepoint']}_ExamID: {pair['exam_id']}",font=self.aavb_font)
+            plt.show()
 
     def overlay_rgb_maps(self, min_um=0, max_um=30):
         for pair in self.registered_pairs:

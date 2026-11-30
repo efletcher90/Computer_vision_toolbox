@@ -7,16 +7,17 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm
 from matplotlib.font_manager import FontProperties
 from scipy.ndimage import distance_transform_edt
-from data_enums_helpers import _mp_matplotlib_colourmap, AAVB_FONT, _clean_mask
+from data_enums_helpers import _mp_matplotlib_colourmap, _clean_mask
 
 class StructureFunctionAnalysis:
-    def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, stim_radius=11):
+    def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, aavb_font, stim_radius=11):
         self.registered_pairs = registered_pairs
         self.px_per_deg = px_per_deg
         self.stim_radius = stim_radius
         self.output_dir = output_dir
         self.mp_cmap = _mp_matplotlib_colourmap()
         self.timestamp = timestamp
+        self.aavb_font = aavb_font
 
         # --- Ed notes ---
         # The MP stillImage.png has 1024 px over the "fieldDegreesX = 36.5°"  so:  1024 / 36.5 = 28.05 px/°
@@ -27,19 +28,16 @@ class StructureFunctionAnalysis:
 
     # perilesion refers to the loss of a retinal layer/structure, be it EZ, ONL or RPE. loss and disrupted are defined
     # by the kwarg values in um
-    def perilesion_function_mapping(self, retinal_layer, loss_um=0.5, disrupted_um=20,
-                                    max_dist_deg=2.0, fill_holes=True):
-
+    def perilesion_function_mapping(self, retinal_layer, loss_um=0.1, disrupted_um=20, max_dist_deg=2):
         layer = retinal_layer.split('_')[0].upper()
-        font = FontProperties(fname=AAVB_FONT, size=10)
         mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), self.mp_cmap.N)
         layer_dist_px = f'{layer.lower()}_loss_border_dist_px'
         perilesion_data = []
 
         for scan in self.registered_pairs:
             thickness = scan[retinal_layer][1]
-            loss = _clean_mask(thickness, loss_um, fill_holes)
-            disrupted = _clean_mask(thickness, disrupted_um, fill_holes, min_patch_px=2000)
+            loss = _clean_mask(thickness, loss_um)
+            disrupted = _clean_mask(thickness, disrupted_um)
 
             # px distance of each stimulus loci from the ret_layer loss border -- neg. inside the lesion, positive outside
             signed = np.where(loss, -distance_transform_edt(loss), distance_transform_edt(~loss))
@@ -66,26 +64,28 @@ class StructureFunctionAnalysis:
             plt.figure(figsize=(6, 6))
             plt.imshow(scan['slo_img'], cmap='gray')
 
-            plt.contour(loss, levels=[0.5], colors='red', linewidths=1)
-            plt.text(0.03, 0.03, f'{layer} loss (0 µm)', color='red', transform=plt.gca().transAxes)
+            plt.grid(alpha=0.3, color='white', linestyle='-')
+            sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=30, linewidths=1, edgecolors='white')
+
+            avg_dist = []
+            # circle the stimuli closest outside the loss border
+            for stim in stimuli:
+                if stim['stimulus_id'] in lesion_bordering_loci:
+                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=80, facecolors='none',edgecolors='white', linewidths=1.25)
+
 
             if layer == 'EZ':
                 plt.contour(disrupted, levels=[0.5], colors='orange', linewidths=1)
                 plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='orange',transform=plt.gca().transAxes)
 
-            plt.grid(alpha=0.3, color='white', linestyle='-')
-            sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=30, linewidths=1, edgecolors='white')
-
-            # circle the stimuli closest outside the loss border
-            for stim in stimuli:
-                if stim['stimulus_id'] in lesion_bordering_loci:
-                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=180, facecolors='none',edgecolors='yellow', linewidths=1)
+            plt.contour(loss, levels=[0.5], colors='red', linewidths=1)
+            plt.text(0.03, 0.03, f'{layer} loss (0 µm)', color='red', transform=plt.gca().transAxes)
 
             cbar = plt.colorbar(sc, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.046, pad=0.04)
             cbar.minorticks_off()
             plt.xlabel('pixels')
             plt.ylabel('pixels')
-            plt.title(f"{scan['patient_id']}: {layer}_integrity_{scan['exam_id']}_{scan['eye']}_{scan['timepoint']}", font=font)
+            plt.title(f"{layer}_integrity: {scan['patient_id']}-{scan['eye']}_{scan['timepoint']}_ExamID: {scan['exam_id']}", font=self.aavb_font)
             plt.tight_layout()
             plt.show()
 
@@ -117,8 +117,7 @@ class StructureFunctionAnalysis:
     # interpolate a function map around the stimulation sites and align with rpe/ez structural maps. Can be used to
     # investigate scotoma/EZ loss areas and progression
     # Spatial interpolation investigated using geospatial kriging methods.
-    def create_interpolated_kriged_sensitivity_and_confidence_maps(self, slo_img_shape=(1536, 1536),
-                                                                   plot_kriged_db_heapair = True):
+    def create_interpolated_kriged_sensitivity_and_confidence_maps(self, slo_img_shape=(1536, 1536)):
         save_dir = os.path.join(self.output_dir, f"Kriged interpolated sensitivity maps_{self.timestamp}")
         os.makedirs(save_dir, exist_ok=True)
 
@@ -137,7 +136,8 @@ class StructureFunctionAnalysis:
 
             # fit the variogram in degrees, so its range reads as a retinal distance (1536 px / 30 degrees = 51.2 px/deg)
             ok = OrdinaryKriging(x_values / self.px_per_deg, y_values / self.px_per_deg, db_values,
-                                 variogram_model='spherical', nlags=6, enable_plotting=False)
+                                 variogram_model='spherical', variogram_parameters={'psill': 60, 'range': 6, 'nugget': 4},
+                                 enable_plotting=False)
 
             # predict on a coarse grid (every `step` px), then resize to full SLO resolution
             grid_x = np.arange(0, w, step=8) / self.px_per_deg
@@ -167,36 +167,40 @@ class StructureFunctionAnalysis:
         # one bin per whole dB (0-36), so each value gets its own colour from the list, in order
         mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), self.mp_cmap.N)
 
-        if plot_kriged_db_heapair:
-            for scan in self.registered_pairs:
-                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
-                ax1.imshow(scan['slo_img'], cmap='gray')
-                im1 = ax1.imshow(scan['kriged_db_map'], cmap=self.mp_cmap, norm=mp_norm, alpha=0.7)
-                ax1.set_title('Kriged sensitivity (dB)')
-                cbar = fig.colorbar(im1, ax=ax1, fraction=0.046, ticks=range(0, 37, 6), label='Sensitivity (dB)')
-                cbar.minorticks_off()
-                im2 = ax2.imshow(scan['kriging_variance_map'], cmap='magma_r')
-                ax2.set_title('Kriging variance (dB²)')
-                fig.colorbar(im2, ax=ax2, fraction=0.046, label='Kriging variance (dB²)')
-                ax1.grid(alpha=0.3, color='white')
-                ax1.set_xlabel('pixels')
-                ax1.set_ylabel('pixels')
-                ax2.set_ylabel('pixels')
+        for scan in self.registered_pairs:
 
-                image_name = f"{scan['patient_id']}_{scan['exam_id']}_{scan['eye']}Eye_{scan['timepoint']}"
-                save_path = os.path.join(save_dir, f"{image_name}_transformed_MP_overlay.png")
+            image_name = f"{scan['patient_id']}_{scan['eye']}Eye_{scan['timepoint']}_{scan['exam_id']}"
 
-                fig.savefig(os.path.join(save_dir, f"{image_name}_kriged_sensitivity.png"), dpi=300, pad_inches=0.1)
-                print(f"Saved: {save_path}")
+            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
+            fig.suptitle(
+                f"{scan['patient_id']}-{scan['eye']}_{scan['timepoint']} ExamID: {scan['exam_id']}", font=self.aavb_font)
 
-                plt.show()
+            ax1.imshow(scan['slo_img'], cmap='gray')
+            im1 = ax1.imshow(scan['kriged_db_map'], cmap=self.mp_cmap, norm=mp_norm, alpha=0.7)
+            ax1.set_title('Kriged sensitivity (dB)')
+            cbar = fig.colorbar(im1, ax=ax1, fraction=0.046, ticks=range(0, 37, 6), label='Sensitivity (dB)')
+            cbar.minorticks_off()
+            im2 = ax2.imshow(scan['kriging_variance_map'], cmap='magma_r')
+            ax2.set_title('Kriging variance (dB²)')
+            fig.colorbar(im2, ax=ax2, fraction=0.046, label='Kriging variance (dB²)')
+            ax1.grid(alpha=0.3, color='white')
+            ax2.grid(alpha=0.3, color='grey')
+            ax1.set_xlabel('pixels')
+            ax1.set_ylabel('pixels')
+            ax2.set_xlabel('pixels')
 
-        # --- Ed notes ---
-        # im2 shows the Kriging variance, or degree of certainty, in dB². At each stim point the SD is ~13dB² == ~3.6 dB
-        # in the darker areas, the further from stim points, a value of 50dB² == 7 dB. SO with this we can see at
-        # interpolated regions between stim points values may deviate ~7 dB, whereas it's with 4 dB at/very close to
-        # stim points. Noise and the prediction grid layout causes there to be some uncertainty as the site of the stim,
-        # hence why there is still 4 dB of SD rather than 0.
+            save_path = os.path.join(save_dir, f"{image_name}_kriged_sensitivity.png")
+            fig.savefig(save_path, dpi=300, format='png', pad_inches=0.1)
+            print(f"Saved: {save_path}")
+
+            plt.show()
+
+    # --- Ed notes ---
+    # im2 shows the Kriging variance, or degree of certainty, in dB². At each stim point the SD is ~13dB² == ~3.6 dB
+    # in the darker areas, the further from stim points, a value of 50dB² == 7 dB. SO with this we can see at
+    # interpolated regions between stim points values may deviate ~7 dB, whereas it's with 4 dB at/very close to
+    # stim points. Noise and the prediction grid layout causes there to be some uncertainty as the site of the stim,
+    # hence why there is still 4 dB of SD rather than 0.
 
 
     # def perilesion_sf_analysis(self):
