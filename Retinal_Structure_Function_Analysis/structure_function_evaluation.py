@@ -5,9 +5,10 @@ import os
 from scipy.spatial import Delaunay
 import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm
+import statistics
 from matplotlib.font_manager import FontProperties
 from scipy.ndimage import distance_transform_edt
-from data_enums_helpers import _mp_matplotlib_colourmap, _clean_mask
+from data_enums_helpers import _mp_matplotlib_colourmap, _clean_mask, _save_fig, QC_DIR, PER_EYE_DIR, AAVB_FONT
 
 class StructureFunctionAnalysis:
     def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, aavb_font, stim_radius=11):
@@ -43,6 +44,7 @@ class StructureFunctionAnalysis:
             signed = np.where(loss, -distance_transform_edt(loss), distance_transform_edt(~loss))
             for s in scan['stimuli']:
                 s[layer_dist_px] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
+
                 # save the degree here as well, just divide by 51.2 (which will almost always be the px_per_deg var
                 s[layer_dist_px.replace('_px', '_deg')] = s[layer_dist_px] / self.px_per_deg
 
@@ -59,35 +61,61 @@ class StructureFunctionAnalysis:
                     lesion_bordering_loci[s['stimulus_id']] = {'dist_deg': s[layer_dist_px] / self.px_per_deg, 'sensitivity_db': s['sensitivity_db']}
 
             # add this visit's bordering loci to the list, each with its visit
-            perilesion_data.extend({'stimulus': s_id, 'timepoint': scan['timepoint'], **values} for s_id, values in lesion_bordering_loci.items())
+            perilesion_data.extend({'patient_id': scan['patient_id'], 'eye': scan['eye'],
+                                    'stimulus_id': s_id, 'timepoint': scan['timepoint'], **values} for s_id, values in lesion_bordering_loci.items())
 
-            plt.figure(figsize=(6, 6))
+            disrupted = np.logical_or(disrupted, loss)
+
+            # keep this visit's outlines on the scan, this is for the per-eye visit figure
+            scan[f'{layer.lower()}_loss_mask'] = loss
+            if layer == 'EZ':
+                scan['ez_disrupted_mask'] = disrupted
+
+            fig = plt.figure(figsize=(6, 6))
             plt.imshow(scan['slo_img'], cmap='gray')
 
             plt.grid(alpha=0.3, color='white', linestyle='-')
             sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=30, linewidths=1, edgecolors='white')
 
-            avg_dist = []
             # circle the stimuli closest outside the loss border
             for stim in stimuli:
                 if stim['stimulus_id'] in lesion_bordering_loci:
-                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=80, facecolors='none',edgecolors='white', linewidths=1.25)
+                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=80, facecolors='none',edgecolors='red', linewidths=0.8)
 
+            loci_dist_deg = [values['dist_deg'] for values in lesion_bordering_loci.values()]
+            loci_sens_db = [max(values['sensitivity_db'], 0) for values in lesion_bordering_loci.values()]
+
+            # gather the perilesion data from each locus that are within 2 deg of the lesion border
+            n_loci = len(loci_dist_deg)
+            perilesion_loci_summary = {'n_loci': n_loci,
+                            'mean_loci_dist': round(statistics.mean(loci_dist_deg), 5) if n_loci else np.nan,
+                            'sd_loci_dist': round(statistics.stdev(loci_dist_deg), 5) if n_loci > 1 else np.nan,
+                            'mean_loci_sens': round(statistics.mean(loci_sens_db), 5) if n_loci else np.nan,
+                            'sd_loci_sens': round(statistics.stdev(loci_sens_db), 5) if n_loci > 1 else np.nan}
+
+            scan[f'{layer.lower()}_perilesion_summary'] = perilesion_loci_summary
 
             if layer == 'EZ':
-                plt.contour(disrupted, levels=[0.5], colors='orange', linewidths=1)
-                plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='orange',transform=plt.gca().transAxes)
+                plt.contour(disrupted, levels=[0.5], colors='blue', linewidths=1)
+                plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='blue',transform=plt.gca().transAxes)
 
             plt.contour(loss, levels=[0.5], colors='red', linewidths=1)
             plt.text(0.03, 0.03, f'{layer} loss (0 µm)', color='red', transform=plt.gca().transAxes)
+
+            box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
+            plt.text(0.03, 0.97,
+                     f"Perilesion loci (≤{max_dist_deg:g}° of lesion border), n={n_loci}\n"
+                     f"Mean distance: {perilesion_loci_summary['mean_loci_dist']:.2f} ± {perilesion_loci_summary['sd_loci_dist']:.2f}°\n"
+                     f"Mean sensitivity: {perilesion_loci_summary['mean_loci_sens']:.1f} ± {perilesion_loci_summary['sd_loci_sens']:.1f} dB",
+                     transform=plt.gca().transAxes, va='top', ha='left', fontsize=8, bbox=box)
 
             cbar = plt.colorbar(sc, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.046, pad=0.04)
             cbar.minorticks_off()
             plt.xlabel('pixels')
             plt.ylabel('pixels')
             plt.title(f"{layer}_integrity: {scan['patient_id']}-{scan['eye']}_{scan['timepoint']}_ExamID: {scan['exam_id']}", font=self.aavb_font)
-            plt.tight_layout()
-            plt.show()
+
+            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'perilesion_maps'), f"{scan['patient_id']}_{scan['eye']}_{scan['timepoint']}_{scan['exam_id']}_{layer}")
 
         return perilesion_data
 
@@ -118,9 +146,6 @@ class StructureFunctionAnalysis:
     # investigate scotoma/EZ loss areas and progression
     # Spatial interpolation investigated using geospatial kriging methods.
     def create_interpolated_kriged_sensitivity_and_confidence_maps(self, slo_img_shape=(1536, 1536)):
-        save_dir = os.path.join(self.output_dir, f"Kriged interpolated sensitivity maps_{self.timestamp}")
-        os.makedirs(save_dir, exist_ok=True)
-
         # Kriging for every SLO pixel from the transformed stimulus positions, gathered after registration.
         # SLO image shape, thrown to variable instead of 1536 x 1536 hardcoded
         h, w = slo_img_shape
@@ -169,7 +194,7 @@ class StructureFunctionAnalysis:
 
         for scan in self.registered_pairs:
 
-            image_name = f"{scan['patient_id']}_{scan['eye']}Eye_{scan['timepoint']}_{scan['exam_id']}"
+            image_name = f"{scan['patient_id']}_{scan['eye']}_{scan['timepoint']}_{scan['exam_id']}"
 
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6), layout='constrained')
             fig.suptitle(
@@ -189,11 +214,7 @@ class StructureFunctionAnalysis:
             ax1.set_ylabel('pixels')
             ax2.set_xlabel('pixels')
 
-            save_path = os.path.join(save_dir, f"{image_name}_kriged_sensitivity.png")
-            fig.savefig(save_path, dpi=300, format='png', pad_inches=0.1)
-            print(f"Saved: {save_path}")
-
-            plt.show()
+            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'kriged_maps'), f"{image_name}_kriged_sensitivity")
 
     # --- Ed notes ---
     # im2 shows the Kriging variance, or degree of certainty, in dB². At each stim point the SD is ~13dB² == ~3.6 dB
@@ -202,7 +223,57 @@ class StructureFunctionAnalysis:
     # stim points. Noise and the prediction grid layout causes there to be some uncertainty as the site of the stim,
     # hence why there is still 4 dB of SD rather than 0.
 
+    # one figure per eye: a row per visit (in time order). Columns = EZ perilesion, RPE perilesion, kriged sensitivity.
+    # Run after both perilesion_function_mapping calls and the kriging, which store the masks and maps it draws
+    def plot_visits_per_eye(self, margin_px=60):
+        font = FontProperties(fname=AAVB_FONT, size=12)
+        mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), self.mp_cmap.N)
 
-    # def perilesion_sf_analysis(self):
+        # group the scans by eye; they're already sorted patient > eye > visit, so each list is in visit order
+        eyes = {}
+        for scan in self.registered_pairs:
+            eyes.setdefault((scan['patient_id'], scan['eye']), []).append(scan)
+
+        for (patient_id, eye), scans in eyes.items():
+            fig, axes = plt.subplots(len(scans), 3, figsize=(11, 3.8 * len(scans)), squeeze=False, layout='constrained')
+
+            for row, scan in zip(axes, scans):
+                stims = scan['stimuli']
+                xs = [s['transf_px_x'] for s in stims]
+                ys = [s['transf_px_y'] for s in stims]
+                sens = [max(s['sensitivity_db'], 0) for s in stims]
+
+                # EZ and RPE columns: SLO, outlines, stimuli coloured by sensitivity
+                for ax, layer in zip(row[:2], ('EZ', 'RPE')):
+                    ax.imshow(scan['slo_img'], cmap='gray')
+                    if layer == 'EZ':
+                        ax.contour(scan['ez_disrupted_mask'], levels=[0.5], colors='orange', linewidths=1)
+                        ax.contour(scan[f'{layer.lower()}_loss_mask'], levels=[0.5], colors='red', linewidths=1.5)
+                    else:
+                        ax.contour(scan[f'{layer.lower()}_loss_mask'], levels=[0.5], colors='blue', linewidths=1.5)
+
+                    ax.scatter(xs, ys, c=sens, cmap=self.mp_cmap, norm=mp_norm, s=14, edgecolors='white', linewidths=1)
+                    ax.set_title(f"{scan['timepoint']} (Exam ID:{scan['exam_id']}): {layer} layer", fontsize=10)
+
+                # kriged column
+                row[2].imshow(scan['slo_img'], cmap='gray')
+                im = row[2].imshow(scan['kriged_db_map'], cmap=self.mp_cmap, norm=mp_norm, alpha=0.8)
+                row[2].set_title(f"{scan['timepoint']}: kriged sensitivity", fontsize=9)
+
+                # zoom every panel to the stimulus grid, so the lesion fills the panel
+                for ax in row:
+                    ax.set_xlim(min(xs) - margin_px, max(xs) + margin_px)
+                    ax.set_ylim(max(ys) + margin_px, min(ys) - margin_px)
+                    ax.axis('off')
+
+            cbar = fig.colorbar(im, ax=axes, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.02)
+            cbar.minorticks_off()
+            fig.suptitle(f"{patient_id} {eye}: EZ / RPE loss (red), EZ disrupted (orange), kriged sensitivity by visit", font=font)
+            _save_fig(fig, self.output_dir, PER_EYE_DIR, f"{patient_id}_{eye}_visits")
+
+
+
+
+
 
     # def scotoma_and_layer_loss_correlation(self):

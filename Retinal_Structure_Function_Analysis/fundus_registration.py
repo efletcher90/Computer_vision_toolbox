@@ -2,12 +2,11 @@ import os
 from PIL import Image
 import csv
 import json
-from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8
+from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8, MP_FOLDER_KEYS, QC_DIR, _save_fig, DATA_DIR
 from matplotlib import pyplot as plt
 import numpy as np
 from rtnls_registration import Registration
 from rtnls_registration.utils import plot_matches
-from operator import itemgetter
 
 class FundusRegistrator:
     def __init__(self, exams, oct_dir, output_dir, aavb_font, folder_timestamp):
@@ -56,35 +55,43 @@ class FundusRegistrator:
     def match_oct_with_mp(self, oct_scan_imgs):
         oct_mp_pairs = []
 
-        for patient in self.exams:
+        for exam in self.exams:
             # as far as I can see, the MAIA PDFs state that the first Baseline is used as the BL. I'm not sure what the
             # second one is used for... point raised with Dalila
-            if patient['timepoint'].lower() == 'baseline' and patient['repeat'] == 1:
+            if exam['timepoint'].lower() == 'baseline' and exam['repeat'] == 1:
                 continue
 
-            eye = _normalise_eye(patient['Eye'])
-            timepoint = patient['timepoint'].lower()
+            eye = _normalise_eye(exam['Eye'])
+            timepoint = exam['timepoint'].lower()
 
-            matches = [img for img in oct_scan_imgs if img['patient_id'] == patient['patient_id']
+            matches = [img for img in oct_scan_imgs if img['patient_id'] == exam['patient_id']
                        and img['exam_time'].lower() == timepoint and _normalise_eye(img['eye']) == eye]
 
             if not matches:
                 print(
-                    f"{patient['patient_id']}_{patient['ExamID']}: no OCT SLO found for {eye} eye at {patient['timepoint']}")
+                    f"{exam['patient_id']}_{exam['ExamID']}: no OCT SLO found for {eye} eye at {exam['timepoint']}")
                 continue
 
             slo = matches[0]
-            oct_mp_pairs.append({'patient_id': patient['patient_id'],
-                                 'exam_id': patient['ExamID'],
-                                 'eye': patient['Eye'],
-                                 'timepoint': patient['timepoint'],
-                                 'mp_still_path': patient['mp_still_path'],
-                                 'stimuli': patient['stimuli'],
+            oct_mp_pairs.append({'patient_id': exam['patient_id'],
+                                 'exam_id': exam['ExamID'],
+                                 'eye': exam['Eye'],
+                                 'timepoint': exam['timepoint'],
+                                 'mp_still_path': exam['mp_still_path'],
+                                 'stimuli': exam['stimuli'],
                                  'slo_path': slo['slo_path'],
                                  'ez_rpe_map_path': slo['ez_rpe_map_path'],
                                  'rpe_bm_map_path': slo['rpe_bm_map_path']})
 
-        return sorted(oct_mp_pairs, key=itemgetter('patient_id'))
+        visit_order = {}
+        for number, label in MP_FOLDER_KEYS.items():
+            visit_order[label] = number
+
+        # sort the pairs by the patient_id>eye laterality>visit... this helps with the order of plots, which now
+        # are ordered by the timepoint
+        return sorted(oct_mp_pairs, key=lambda pair: (pair['patient_id'], pair['eye'],
+                                                      visit_order.get(pair['timepoint'], 99),
+                                                      int(pair['exam_id'])))
 
     def mp_oct_fundus_registration(self, mp_oct_pairs, see_reg_matches=False):
         registered_pairs = []
@@ -129,7 +136,8 @@ class FundusRegistrator:
             fig.suptitle(f"Fundus registration: {pair['patient_id']}-{pair['eye']}_{pair['timepoint']}_ExamID: {pair['exam_id']}", font=self.aavb_font, fontsize=14)
             fig.text(0.5, 0.02, transform_summary, ha='center', va='bottom', font=self.aavb_font, fontsize=14)
             fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.07, wspace=0.02)
-            plt.show()
+
+            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'registration'), f"{pair['patient_id']}_{pair['eye']}_{pair['timepoint']}_{pair['exam_id']}")
 #
             transf_coords = transform.apply(np.array([[stim['px_x'], stim['px_y']] for stim in pair['stimuli']]))
             for stim, (t_x, t_y) in zip(pair['stimuli'], transf_coords):
@@ -141,7 +149,8 @@ class FundusRegistrator:
 
         # Create a transform data dump csv file, save in output folder
         fields = ['patient_id', 'exam_id', 'eye', 'timepoint', 'transform_summary', 'transform_data']
-        csv_path =  os.path.join(self.output_dir, f"transformation_dump_{self.timestamp}.csv")
+        os.makedirs(os.path.join(self.output_dir, DATA_DIR), exist_ok=True)
+        csv_path = os.path.join(self.output_dir, DATA_DIR, "transformation_dump.csv")
 
         with open(csv_path, 'w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=fields)

@@ -4,28 +4,76 @@ import csv
 import PIL.Image as Image
 from operator import itemgetter
 from PIL import ImageDraw
+import pandas as pd
 import math
 from pathlib import Path
+import matplotlib.pyplot as plt
 from scipy.ndimage import binary_opening, binary_closing, binary_fill_holes, label, gaussian_filter
 import cv2
 from matplotlib.colors import ListedColormap
+import statsmodels.formula.api as smf
 
 # --- Enums -------- #
 # dir for mp and oct data
-# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
-# OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
+PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
+OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
 
 # for dev work, limited input examples
-PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
-OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
+# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
+# OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
 
 MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
 OCT_DIR = str(PATH_START/Path(r'OCT_Cleveland_masks'))
 EZ_LUT = str(PATH_START/Path(r'EZ_RPE_scalebar_LUT.csv'))
 RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
 
+# ---- Fn standardising saving outputs ---
+RESULTS_DIR = '01_results'          # LMM and other stats figures for dissemination etc
+PER_EYE_DIR = '02_per_eye'          # one bundled figure per eye, visits as rows
+QC_DIR = '03_qc'                    # pipeline checks --- opened when something looks off i.e. grid centres
+DATA_DIR = 'data'                   # csv files of what's been processed
+SHOW_PLOTS = False                  # True pauses at each figure for debugging and a looksee
+
+# saves into run_dir/subfolder/name.png, optionally shows it, then closes it to free memory
+def _save_fig(fig, run_dir, subfolder, name, show=None):
+    save_dir = os.path.join(run_dir, subfolder)
+    os.makedirs(save_dir, exist_ok=True)
+    save_path = os.path.join(save_dir, f"{name}.png")
+    fig.savefig(save_path, dpi=300, bbox_inches='tight')
+    print(f"Saved: {save_path}")
+
+    if SHOW_PLOTS if show is None else show:
+        plt.show()
+    plt.close(fig)
+
+    return save_path
+
+# the same as above but for Pillow images (the overlays drawn with ImageDraw)
+def _save_img(img, run_dir, subfolder, name):
+    save_dir = os.path.join(run_dir, subfolder)
+    os.makedirs(save_dir, exist_ok=True)
+    save_path = os.path.join(save_dir, f"{name}.png")
+    img.save(save_path)
+    print(f"Saved: {save_path}")
+
+    return save_path
+
+# a list of dicts as dataframes saved to a CSV file
+def _save_csv(rows, run_dir, name):
+    save_dir = os.path.join(run_dir, DATA_DIR)
+    os.makedirs(save_dir, exist_ok=True)
+    save_path = os.path.join(save_dir, f"{name}.csv")
+    pd.DataFrame(rows).to_csv(save_path, index=False)
+    print(f"Saved: {save_path}")
+
+    return save_path
+
+#---
 AAVB_FONT = r"C:\Users\EdFletcher\PycharmProjects\Computer_vision_toolbox\Retinal_Structure_Function_Analysis\Supporting_data\PPNeueMachina-PlainRegular.otf"
 AAVB_DRKGRN, AAVB_LITGRN = ["#00443E", "#BBFFAF"]
+
+# MP folder keys to match visit
+MP_FOLDER_KEYS = {'V2':'Baseline', 'V3':'Month6', 'V4':'Month12', 'V5':'Month18', 'V6':'Month24'}
 
 # wanted keys to patient metadata stored in 'projection.xml' dict
 METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'fieldDegreesX', 'fieldDegreesY', 'examPRLX_pix',
@@ -44,6 +92,12 @@ DB_COLOUR_VALUES = {'<0': '#060608', '0': '#672B8D', '1': '#842577', '2': '#A31E
 
 # for the OCT still image, get the number of pixels per degree to 1 dp
 SLO_PX_PER_DEG = round(float(1536 / 30), 1)
+
+# axis label and slope unit for each predictor the LMM can be fitted on
+LMM_PREDICTOR_LABELS = {'ez_thickness_um': ('EZ–RPE thickness (µm)', 'dB/µm'),
+                    'rpe_thickness_um': ('RPE–BM thickness (µm)', 'dB/µm'),
+                    'dist_deg': ('Distance from lesion border (°)', 'dB/°'),
+                    'months': ('Time from baseline (months)', 'dB/month')}
 
 # ------------------ #
 # helper functions. These have been separated for Class tidiness
@@ -144,9 +198,35 @@ def _clean_mask(thickness, max_um, smooth_sigma_px=0, close_gaps_px=8):
 
     return mask
 
-# one row per stimulus per visit: the scan's identifiers plus everything stored on that stimulus
-def _stimulus_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint')):
+# create a table for csv export. One row per stimulus per visit. The scan's identifiers plus everything stored on that stimulus
+def _create_sf_data_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint')):
     return [{**{k: scan[k] for k in scan_keys}, **stim} for scan in registered_pairs for stim in scan['stimuli']]
+
+def _p_text(p):
+    return "(p<0.001)" if p < 0.001 else f"(p={p:.3f})"
+
+def _fit_lmm(df, formula):
+    # Ed's stats notes:
+    # Repeated measures: each locus (a stimulus position in one eye) is retested at every visit.
+    # One eye: random intercept per locus
+    # Several eyes: random intercept per eye, locus nested within each eye
+
+    # Generate an eye_id as a combination of patient and eye side. locus is the stim_id of that new eye_id
+    df['eye_id'] = df['patient_id'].astype(str) + '_' + df['eye'].astype(str)
+    df['locus'] = df['eye_id'] + '_' + df['stimulus_id'].astype(str)
+    n_eyes = df['eye_id'].nunique()
+
+    if n_eyes > 1:
+        model = smf.mixedlm(formula, df, groups=df['eye_id'], vc_formula={'locus': '0 + C(locus)'})
+    else:
+        model = smf.mixedlm(formula, df, groups=df['locus'])
+
+    result = model.fit(reml=True)
+
+    print(f"{formula}\nn={len(df)} observations, {n_eyes} eye(s), {df['locus'].nunique()} mp loci")
+    print(result.summary())
+
+    return result
 
 # ------- debugging functions ------------------
 #to QC check the overlay of mp stim points and the png still image provided. Compare to the PDFs in the respective folders
@@ -190,17 +270,3 @@ def _test_grid_centres(patient, out_dir, timestamp):
                 draw.ellipse([x - 5, y - 5, x + 5, y + 5], fill=col)
 
             img.save(os.path.join(save_dir, f"{patient['patient_id']}_{patient.get('ExamID')}_{name}_{ylabel}.png"))
-
-def _offset_test(registered_pairs, max_shift=100, step=5):
-    # correlation of EZ thickness with sensitivity for the stimulus grid shifted by (dx, dy) px; best should be ~(0, 0)
-    for scan in registered_pairs:
-        ez = scan['ez_thickness_map'][1]
-        scores = {}
-        for dx in range(-max_shift, max_shift + 1, step):
-            for dy in range(-max_shift, max_shift + 1, step):
-                pairs = np.array([(s['sensitivity_db'], ez[int(round(s['transf_px_y'] + dy)), int(round(s['transf_px_x'] + dx))])
-                                  for s in scan['stimuli']])
-                pairs = pairs[~np.isnan(pairs[:, 1])]
-                scores[(dx, dy)] = np.corrcoef(pairs[:, 0], pairs[:, 1])[0, 1]
-        best = max(scores, key=scores.get)
-        print(f"{scan['timepoint']}: best shift {best} r={scores[best]:.3f}, no shift r={scores[(0, 0)]:.3f}")

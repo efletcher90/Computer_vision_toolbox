@@ -4,7 +4,7 @@ import re
 import math
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
-from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye
+from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR
 
 class MicroperimetryParser:
     def __init__(self, mp_dir, metadata_keys):
@@ -39,9 +39,17 @@ class MicroperimetryParser:
                         continue
                     seen_exams.add(exam_id)
 
-                    # get timepoint from the path, e.g. ...\V5-Month18\... is 'Month18'
-                    match = re.search(r'_V\d+-([^\\/]+)', dirpath)
-                    visit_timepoint = match.group(1) if match else None
+                    # finding the label for the specific visit time
+                    labelled = re.findall(r'_V\d+-([A-Za-z][^\\/_]*)', dirpath)
+                    numbered = re.findall(r'_(V\d+)', dirpath)
+                    visit_timepoint = labelled[-1] if labelled else (
+                        MP_FOLDER_KEYS.get(numbered[-1]) if numbered else None)
+
+                    if visit_timepoint is None:
+                        print(f"Skipped, no visit label found in: {dirpath}")
+                        continue
+                    if visit_timepoint.lower() == 'screening':
+                        continue
 
                     xml_path = os.path.join(dirpath, filenames['projection.xml'])
 
@@ -179,10 +187,6 @@ class FundusOverlayRenderer:
         self.aavb_font = ImageFont.truetype(aavb_font, 36)
 
     def draw_mp_data_to_maia_scan(self):
-        # timestamp the output folder for reconstruction
-        save_dir = os.path.join(self.output_dir, f"Untransformed_MP_projections{self.timestamp}")
-        os.makedirs(save_dir, exist_ok=True)
-
         for patient in self.exams:
             # open the scan image in RGB, assign H and W (these should be 1536x1536 pixels - i.e. typical b-scan dims)
             img_path = patient['mp_still_path']
@@ -225,15 +229,10 @@ class FundusOverlayRenderer:
             # add image identifier and save in output directory
             image_name = f"{p_id}_{exam_id}_{eye}"
             draw.text((1004, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.aavb_font)
-            save_path = os.path.join(save_dir, f"{image_name}_untransformed_MP_overlay.png")
 
-            print(f"Saved: {save_path}")
-            img.save(save_path)
+            _save_img(img, self.output_dir, os.path.join(QC_DIR, 'untransformed_mp_overlays'),f"{image_name}_untransformed_MP_overlay")
 
     def overlay_thickness_maps_to_oct(self, registered_pairs):
-        save_dir = os.path.join(self.output_dir, f"OCT_thickness_overlays_{self.timestamp}")
-        os.makedirs(save_dir, exist_ok=True)
-
         for pair in registered_pairs:
             image_name = f"{pair['patient_id']}_{pair['exam_id']}_{pair['eye']}_{pair['timepoint']}"
 
@@ -248,15 +247,9 @@ class FundusOverlayRenderer:
                 img = img.copy()
                 ImageDraw.Draw(img).text((img.width - 20, 20), f"{image_name} - {label} 0-30um", fill="#FFFFFF", anchor="ra", font=self.aavb_font)
 
-                save_path = os.path.join(save_dir, f"{image_name}_{label}_thickness_overlay.png")
-                img.save(save_path)
-
-                print(f"Saved: {save_path}")
+                _save_img(img, self.output_dir, os.path.join(QC_DIR, 'thickness_overlays'),f"{image_name}_{label}_thickness_overlay")
 
     def overlay_transformed_stim_ellipses_to_oct(self, registered_pairs):
-        save_dir = os.path.join(self.output_dir, f"Registered_MP_OCT_overlays_{self.timestamp}")
-        os.makedirs(save_dir, exist_ok=True)
-
         for pair in registered_pairs:
             stims = pair['stimuli']
 
@@ -276,8 +269,5 @@ class FundusOverlayRenderer:
                 # image identifier and save
                 image_name = f"{pair['patient_id']}_{pair['eye']}_{label}_{pair['timepoint']}"
                 draw.text((canvas.width - 20, 20), image_name, fill="#FFFFFF", anchor="ra", font=self.aavb_font)
-                save_path = os.path.join(save_dir, f"{image_name}_MP_OCT_transformed.png")
 
-                canvas.save(save_path)
-
-                print(f"Saved: {save_path}")
+                _save_img(canvas, self.output_dir, os.path.join(QC_DIR, 'registered_mp_oct_overlays'), f"{image_name}_MP_OCT_transformed")
