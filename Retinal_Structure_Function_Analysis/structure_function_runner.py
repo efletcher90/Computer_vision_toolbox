@@ -6,7 +6,7 @@ from Retinal_Structure_Function_Analysis.structure_function_evaluation import St
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
                                                                     _test_grid_centres, _number_multiple_recordings_at_timepoint,
                                                                     AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
-                                                                    _create_sf_data_table, _save_csv, QC_DIR, _normalise_eye)
+                                                                    _create_sf_data_table, _save_csv, QC_DIR)
 import os
 import time
 from matplotlib.font_manager import FontProperties

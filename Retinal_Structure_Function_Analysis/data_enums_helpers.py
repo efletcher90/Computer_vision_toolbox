@@ -30,11 +30,12 @@ RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
 # ---- Fn standardising saving outputs ---
 RESULTS_DIR = '01_results'          # LMM and other stats figures for dissemination etc
 PER_EYE_DIR = '02_per_eye'          # one bundled figure per eye, visits as rows
-QC_DIR = '03_qc'                    # pipeline checks --- opened when something looks off i.e. grid centres
-DATA_DIR = 'data'                   # csv files of what's been processed
+PERILESION_DIR = '03_perilesion'    # perilesion plots and analyses
+QC_DIR = '04_qc'                    # pipeline checks --- opened when something looks off i.e. grid centres
+DATA_DIR = 'csv_data_dumps'                   # csv files of what's been processed
 SHOW_PLOTS = False                  # True pauses at each figure for debugging and a looksee
 
-# saves into run_dir/subfolder/name.png, optionally shows it, then closes it to free memory
+# Saving functions for the figures produced in the pipeline
 def _save_fig(fig, run_dir, subfolder, name, show=None):
     save_dir = os.path.join(run_dir, subfolder)
     os.makedirs(save_dir, exist_ok=True)
@@ -81,7 +82,7 @@ METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'fieldDeg
                   'fixationCenterX', 'fixationCenterY']
 
 # microperimetry db colour values, as shown in PDF files
-DB_COLOUR_VALUES = {'<0': '#060608', '0': '#672B8D', '1': '#842577', '2': '#A31E5C', '3': '#C41E40', '4': '#E11E27',
+DB_COLOUR_VALUES = {'<0': '#000000', '0': '#672B8D', '1': '#842577', '2': '#A31E5C', '3': '#C41E40', '4': '#E11E27',
                     '5': '#EE2025', '6': '#EE2125', '7': '#EE2524', '8': '#EF2924', '9': '#EF3024', '10': '#EF3723',
                     '11': '#F04022', '12': '#F04922', '13': '#F05122', '14': '#F15C23', '15': '#F16623',
                     '16': '#F46F23', '17': '#F47722', '18': '#F68D1F', '19': '#FAA21C', '20': '#FEB714',
