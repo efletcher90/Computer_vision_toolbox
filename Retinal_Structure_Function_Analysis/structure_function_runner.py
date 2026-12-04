@@ -4,14 +4,13 @@ from Retinal_Structure_Function_Analysis.fundus_registration import FundusRegist
 from Retinal_Structure_Function_Analysis.structure_function_stats import StructureFunctionStatistics
 from Retinal_Structure_Function_Analysis.structure_function_evaluation import StructureFunctionAnalysis
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
-                                                                    _test_grid_centres, _number_multiple_recordings_at_timepoint,
                                                                     AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
-                                                                    _create_sf_data_table, _save_csv, QC_DIR)
+                                                                    _create_sf_data_table, _save_csv)
 import os
 import time
 from matplotlib.font_manager import FontProperties
 
-def main(debug_grid_checks=False):
+def main(debug_grid_checks=True):
     timestamp=time.strftime("%Y-%m-%d_%H%M")
     run_dir = os.path.join(OUTPUT_DIR, f"run_{timestamp}")
     aavb_font = FontProperties(fname=AAVB_FONT, size=10)
@@ -21,21 +20,13 @@ def main(debug_grid_checks=False):
     mp_files = mp_parser.get_mp_list()
     exams = mp_parser.parse_mp_xml_data(mp_files)
 
-    # add a counter to the baseline mp recordings to distinguish the duplicates. Only use one for registration
-    exams = _number_multiple_recordings_at_timepoint(exams)
-
     # Instantiate the 'coord_calculator' object and pass it the 'exams' mp data to find the mp_stim loci coordinates
     coord_calculator = MicroperimetryCoordinateCalculator(exams)
-    exams_with_coords = coord_calculator.calculate_pixel_coordinates()
-
-    # This call is used to check for the centre grid points during debugging
-    if debug_grid_checks:
-        print("Running grid centre tests...")
-        for exam in exams:
-            _test_grid_centres(exam, QC_DIR, timestamp)
+    exams_with_coords = coord_calculator.calculate_stim_coordinates()
 
     # Transform MP still image to OCT SLO using Retinalysis-registration
     # # https://github.com/Eyened/retinalysis-registration
+
     registrator = FundusRegistrator(exams_with_coords, OCT_DIR, run_dir, aavb_font, timestamp)
     oct_files = registrator.get_oct_list()
 
@@ -48,7 +39,7 @@ def main(debug_grid_checks=False):
     overlay_renderer = FundusOverlayRenderer(exams_with_coords, DB_COLOUR_VALUES, MP_DIR, run_dir, timestamp, AAVB_FONT)
 
     overlay_renderer.draw_mp_data_to_maia_scan()
-    registered_pairs = registrator.mp_oct_fundus_registration(mp_oct_pairs, see_reg_matches=False)
+    registered_pairs = registrator.mp_oct_fundus_registration(mp_oct_pairs)
 
     thickness_mapper = OctThicknessMapper(registered_pairs, EZ_LUT, RPE_LUT, aavb_font)
     thickness_mapper.get_pixel_thickness_values()
@@ -75,7 +66,7 @@ def main(debug_grid_checks=False):
 
     # Create CSV with a row per visit per ret layer - mean ± SD of distance and sensitivity
     perilesion_summaries = [{'patient_id': scan['patient_id'], 'exam_id': scan['exam_id'], 'eye': scan['eye'],
-                             'timepoint': scan['timepoint'], 'layer': layer, **scan[f'{layer.lower()}_perilesion_summary']}
+                             'timepoint': scan['timepoint'], 'layer': layer, **scan[f'{layer.lower()}_perilesion_visit_summary']}
                             for scan in registered_pairs for layer in ('EZ', 'RPE')]
 
     _save_csv(perilesion_summaries, run_dir, 'perilesion_summary')

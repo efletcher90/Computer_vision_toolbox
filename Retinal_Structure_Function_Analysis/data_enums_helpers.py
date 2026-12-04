@@ -1,15 +1,13 @@
-import os
-import numpy as np
 import csv
-import PIL.Image as Image
-from operator import itemgetter
-from PIL import ImageDraw
 import pandas as pd
-import math
 from pathlib import Path
 import matplotlib.pyplot as plt
-from scipy.ndimage import binary_opening, binary_closing, binary_fill_holes, label, gaussian_filter
+from scipy.ndimage import binary_closing, binary_fill_holes, center_of_mass, gaussian_filter, binary_opening, label
 import cv2
+import os
+import math
+import numpy as np
+import PIL.Image as Image
 from matplotlib.colors import ListedColormap
 import statsmodels.formula.api as smf
 
@@ -74,7 +72,7 @@ AAVB_FONT = r"C:\Users\EdFletcher\PycharmProjects\Computer_vision_toolbox\Retina
 AAVB_DRKGRN, AAVB_LITGRN = ["#00443E", "#BBFFAF"]
 
 # MP folder keys to match visit
-MP_FOLDER_KEYS = {'V2':'Baseline', 'V3':'Month6', 'V4':'Month12', 'V5':'Month18', 'V6':'Month24'}
+MP_FOLDER_KEYS = {'V1':'Screening', 'V2':'Baseline', 'V3':'Month6', 'V4':'Month12', 'V5':'Month18', 'V6':'Month24'}
 
 # wanted keys to patient metadata stored in 'projection.xml' dict
 METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'fieldDegreesX', 'fieldDegreesY', 'examPRLX_pix',
@@ -106,6 +104,18 @@ def _to_uint8(img):
     # converts any 16-bit images to 8-bit. 8-bit images are left out
     return (img >> 8).astype(np.uint8) if img.dtype == np.uint16 else img
 
+def _stretch_to_uint8(img, low_pct=1, high_pct=99):
+    # map the 1st-99th percentile of brightness onto 0-255 (contrast stretch), clipping the extremes
+    # # stretching between the image's own darkest and brightest values uses the full 0–255 range. Should help with
+    # difficult SLO scans for registration -- see 20101-15 OD Baseline 4119
+    lo, hi = np.percentile(img, (low_pct, high_pct))
+    return np.clip((img.astype(float) - lo) / (hi - lo) * 255, 0, 255).astype(np.uint8)
+
+def _clahe(img, clip=2.0):
+    # Contrast Limited Adaptive Histogram Equalization
+    # Equalises brightness tile by tile (8 x 8 tiles), limited by clip to avoid amplifying noise
+    return cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8)).apply(img)
+
 def _to_gray(img):
     # unless the image has only two dimensions, it creates the image GS
     return img if img.ndim == 2 else img[..., 1]
@@ -123,17 +133,6 @@ def _normalise_eye(eye):
     if e in ('right', 'r', 'od'):
         return 'OD'
     return e
-
-# mp data can have 2 recordings per eye at a timepoint e.g. for baseline data.
-# So, loop through the exams in date order, with the first test at a visit being numbered 1 (under 'repeat' k:v)
-def _number_multiple_recordings_at_timepoint(exams):
-    counts = {}
-    for patient in sorted(exams, key=itemgetter('DateTime')):
-        key = (patient['patient_id'], patient['Eye'], patient['timepoint'])
-        counts[key] = counts.get(key, 0) + 1
-        patient['repeat'] = counts[key]
-
-    return exams
 
 def _stim_text_hex(d):
     # white text on the dark ellipses is fine, but not so good on the light ones -- this switches the number colour
@@ -172,6 +171,7 @@ def _mp_matplotlib_colourmap():
     # slice the dictionary values from the second entry onwards, the black for <0 dB is ignored as required
     colours = list(DB_COLOUR_VALUES.values())[1:]
     mp_cmap = ListedColormap(colours, name='mp_cmap')
+    mp_cmap.set_under(DB_COLOUR_VALUES['<0'])
 
     return mp_cmap
 
@@ -179,7 +179,6 @@ def _mp_matplotlib_colourmap():
 # Inner holes, such as those of foveal sparing, are filled in for contouring purposes. Despeckling also occurs for the 'disrupted' ez.
 def _clean_mask(thickness, max_um, smooth_sigma_px=0, close_gaps_px=8):
     mask = binary_opening(np.nan_to_num(thickness, nan=999) <= max_um, iterations=3)
-
     # label takes an array-like object and non-zero values in 'mask' are features and zero values are background
     labels, n_patches = label(mask)
 
@@ -230,44 +229,45 @@ def _fit_lmm(df, formula):
     return result
 
 # ------- debugging functions ------------------
-#to QC check the overlay of mp stim points and the png still image provided. Compare to the PDFs in the respective folders
-def _test_grid_centres(patient, out_dir, timestamp):
-    save_dir = os.path.join(out_dir, f'test_grid_centres_{timestamp}')
-    os.makedirs(save_dir, exist_ok=True)
+def _loci_positions_from_layer(exam, dot_radius_px=4):
+    layer_path = os.path.join(os.path.dirname(exam['mp_still_path']), 'stim_layer.png')
+    if not os.path.exists(layer_path):
+        return None
+    alpha = np.array(Image.open(layer_path).convert('RGBA'))[..., 3] > 0
 
-    grid = lambda k: float(patient.get(k, 0))
-    candidates = {
-        "image_centre":   (0, 0),
-        "bl_prl":         (grid("baselinePRLX_pix"), grid("baselinePRLY_pix")),
-        "bl_prl_minus_shift":(grid("baselinePRLX_pix") - grid("baselineShiftX_pix"),
-                           grid("baselinePRLY_pix") - grid("baselineShiftY_pix")),
-        "exam_prl":       (grid("examPRLX_pix"), grid("examPRLY_pix")),
-        "bl_prl_xflip":   (-grid("baselinePRLX_pix"), grid("baselinePRLY_pix")),
-        "exam_prl_xflip": (-grid("examPRLX_pix"), grid("examPRLY_pix")),
-        "bl_prl_swap": (-grid("baselinePRLY_pix"), grid("baselinePRLX_pix")),
-        "bl_prl_swap_neg": (grid("baselinePRLY_pix"), -grid("baselinePRLX_pix")),
+    # keep the ~13 px dots, drop the thin number labels (an opening with a disc of radius 5 removes text strokes)
+    yy, xx = np.ogrid[-dot_radius_px:dot_radius_px + 1, -dot_radius_px:dot_radius_px + 1]
+    dots = binary_opening(alpha, structure=xx ** 2 + yy ** 2 <= dot_radius_px ** 2)
+    labels, n_dots = label(dots)
+    centres = np.array(center_of_mass(dots, labels, range(1, n_dots + 1)))[:, ::-1]
 
-    }
-    arr = np.array(Image.open(patient['mp_still_path']), dtype=np.uint16)
-    base = Image.fromarray((arr >> 8).astype(np.uint8)).convert("RGB")
-    width, height = base.size
-    scale = width / grid("fieldDegreesX")
+    # optic nerve (stimulus_00) is the dot furthest from the others, this finds it
+    onh_index = np.argmax(np.linalg.norm(centres - np.median(centres, axis=0), axis=1))
+    onh_xy, grid_xy = centres[onh_index], np.delete(centres, onh_index, axis=0)
 
-    for name, (dx, dy) in candidates.items():
-        for ysign, ylabel in ((-1, "yup"), (1, "ydown")):
-            cx, cy = width / 2 + dx, height / 2 + ysign * dy
-            cx, cy = cy, width - cx                      # rotate centre to match ROTATE_90
-            img = base.transpose(Image.Transpose.ROTATE_90)
-            draw = ImageDraw.Draw(img)
-            for k, v in patient.items():
-                if not k.startswith("stimulus_") or k == "stimulus_00":
-                    continue
-                fi, ray, ang = v
-                db = -1 if fi > 0 else -fi
-                a = math.radians(ang)
-                x = cx + ray * math.cos(a) * scale
-                y = cy - ray * math.sin(a) * scale
-                col = DB_COLOUR_VALUES["<0" if db < 0 else str(db)]
-                draw.ellipse([x - 5, y - 5, x + 5, y + 5], fill=col)
+    # the grid is symmetric, so its centre is the mean of its dots
+    centre_xy = grid_xy.mean(axis=0)
+    scale = alpha.shape[1] / float(exam['fieldDegreesX'])
 
-            img.save(os.path.join(save_dir, f"{patient['patient_id']}_{patient.get('ExamID')}_{name}_{ylabel}.png"))
+    # each stimulus's grid position in degrees calculated from its ray and angle - needed help on this one!
+    stim_deg = {k: (v[1] * math.cos(math.radians(v[2])), v[1] * math.sin(math.radians(v[2])))
+                for k, v in exam.items() if k.startswith('stimulus_') and k != 'stimulus_00'}
+
+    # each dot's grid position in degrees (image y runs down, so flip it), then the stimulus at that grid position
+    positions = {}
+    for x, y in grid_xy:
+        dot_deg = ((x - centre_xy[0]) / scale, -(y - centre_xy[1]) / scale)
+        stim_id = min(stim_deg, key=lambda k: math.dist(stim_deg[k], dot_deg))
+        positions[stim_id] = (float(x), float(y))
+
+    positions['stimulus_00'] = (float(onh_xy[0]), float(onh_xy[1]))
+
+    # checks: 69 dots, one dot per stimulus, and the optic nerve on the expected side (e.g. left for left eyes)
+    onh_left = onh_xy[0] < centre_xy[0]
+    eye_left = str(exam['Eye']).strip().lower() in ('left', 'l', 'os')
+
+    print(f"{exam.get('patient_id')} {exam['Eye']} {exam.get('ExamID')}: {n_dots} dots, "
+          f"{len(positions) - 1}/{len(stim_deg)} stimuli placed, grid centre ({centre_xy[0]:.0f}, {centre_xy[1]:.0f}), "
+          f"optic nerve on the {'left' if onh_left else 'right'}" + ('' if onh_left == eye_left else '  <-- CHECK: unexpected side'))
+
+    return positions

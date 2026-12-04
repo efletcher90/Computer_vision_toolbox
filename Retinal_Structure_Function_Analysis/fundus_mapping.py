@@ -4,7 +4,7 @@ import re
 import math
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
-from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR
+from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR, _loci_positions_from_layer
 
 class MicroperimetryParser:
     def __init__(self, mp_dir, metadata_keys):
@@ -48,15 +48,14 @@ class MicroperimetryParser:
                     if visit_timepoint is None:
                         print(f"Skipped, no visit label found in: {dirpath}")
                         continue
-                    if visit_timepoint.lower() == 'screening':
-                        continue
 
                     xml_path = os.path.join(dirpath, filenames['projection.xml'])
 
-                    png_name = filenames.get('stillpicture.png')
-                    png_path = os.path.join(dirpath, png_name)
-
-                    mp_data.append({'xml_file':xml_path, 'mp_still_path':png_path, 'timepoint':visit_timepoint, 'patient_id': patient_id})
+                    fundus_file = filenames['stillpicture.png']
+                    loci_loc_file = filenames['stim_layer.png']
+                    png_path = os.path.join(dirpath, fundus_file)
+                    loci_path = os.path.join(dirpath, loci_loc_file)
+                    mp_data.append({'xml_file':xml_path, 'mp_still_path':png_path, 'loci_loc_path': loci_path, 'timepoint':visit_timepoint, 'patient_id': patient_id})
 
         return mp_data
 
@@ -99,12 +98,12 @@ class MicroperimetryParser:
             # add patient metadata k:v pairs to xml_dict
             xml_dict.update({'patient_id':patient_id, 'mp_still_path':png_path, 'timepoint':timepoint})
             xml_dict.update({k: m_data[k] for k in self.metadata_keys if k in m_data})
+
             # get the OS and OD version of left and right eye, for continuity
             xml_dict['Eye'] = _normalise_eye(xml_dict['Eye'])
 
             # the sorted stim data is added after the patient metadata so that the original order of the enum list is kept at the start of the dict
             xml_dict.update(sorted_stim_dict)
-
             all_xml_data.append(xml_dict)
 
         return all_xml_data
@@ -113,67 +112,48 @@ class MicroperimetryCoordinateCalculator:
     def __init__(self, exams):
         self.exams = exams
 
-    def calculate_pixel_coordinates(self):
-        for patient in self.exams:
-            # check and find dims of scan image (these should be 1536x1536 pixels - i.e. typical b-scan dims)
-            img_path = patient['mp_still_path']
+    def calculate_stim_coordinates(self):
+        for exam in self.exams:
+            fundus_img = exam['mp_still_path']
 
-            with Image.open(img_path) as img:
+            with Image.open(fundus_img) as img:
                 width, height = img.size
 
-                # using the fieldDegreesX/Y values from the xml, get the image scale
-                scale_x = width / float(patient['fieldDegreesX'])
-                scale_y = height / float(patient['fieldDegreesY'])
-
-                # # find grid centre then...
-                # # OS images appear to have the grid sitting at the 'baseline PRL' (0,0 for baseline exams).
-                # For some reason the OD does not, but this is only for patient 20101-01_OD
-
-                # centre_x, centre_y = width / 2.0, height / 2.0
-                # if str(patient['Eye']).strip().lower() in ('left', 'l', 'os'):
-                #     centre_x += float(patient["baselinePRLX_pix"])
-                #     centre_y += float(patient["baselinePRLY_pix"])
-
-                # grid sits at the baseline PRL (0,0 for baseline exams) -- checked on both patients' OS and OD exams
-                centre_x = width / 2.0 + float(patient["baselinePRLX_pix"])
-                centre_y = height / 2.0 + float(patient["baselinePRLY_pix"])
-
-            # apply the manual centre offset, if used... seemingly not used in the xml files I have
-            centre_x += float(patient["fixationCenterX"]) * scale_x
-            centre_y -= float(patient["fixationCenterY"]) * scale_y
+            scale = width / float(exam['fieldDegreesX'])
+            # gather grid centre point of current iamge and add the baseline PRL
+            centre_x = width / 2.0 + float(exam["baselinePRLX_pix"])
+            centre_y = height / 2.0 + float(exam["baselinePRLY_pix"])
 
             # loop through the stimulus IDs and corresponding intensities and define their x/y pixels based on ray and angle_deg values.
             # intensities, ray and angle_deg are stored in stimulus_xx dicts as a list (in that order).
             # when calculated, values saved back to dict as list for unpacking/overlaying on png
 
-            computed_stim_values = []
-            for stim_keys, stim_vals in patient.items():
-                if not stim_keys.startswith('stimulus_'):
-                    continue
-
+            stim_data = []
+            for stim_keys, stim_vals in exam.items():
                 # found out that data for stimulus_00 is actually not used and is the measure of the ONH
-                if stim_keys == "stimulus_00":
+                if not stim_keys.startswith('stimulus_') or stim_keys == "stimulus_00":
                     continue
 
                 # unpack the three data points from the nested list for each stim_key instance
-                final_sensitivity, ray, angle_deg = stim_vals
+                final_intensity, ray, angle_deg = stim_vals
 
-                # MAIA stores thresholds as negative values. Also, a positive value of 1 means not seen
-                sensitivity = -1 if final_sensitivity > 0 else -final_sensitivity
-                ray = float(ray)
-                angle_rad = math.radians(float(angle_deg))
-
-                # had to check online what to do with the radians etc for the coordinate location, will check this is right
-                px_x = centre_x + (ray * math.cos(angle_rad) * scale_x)
-                px_y = centre_y - (ray * math.sin(angle_rad) * scale_y)
-
-                computed_stim_values.append({
+                angle_rad = math.radians(angle_deg)
+                stim_data.append({
                     "stimulus_id": stim_keys,
-                    "sensitivity_db": sensitivity,
-                    "px_x": px_x,
-                    "px_y": px_y,
+                    "sensitivity_db": -1 if final_intensity > 0 else -final_intensity,
+                    # had to check online what to do with the radians etc for the coordinate location, will check this is right
+                    "px_x": centre_x + (ray * math.cos(angle_rad) * scale),
+                    "px_y": centre_y - (ray * math.cos(angle_rad) * scale),
                 })
-            patient['stimuli'] = computed_stim_values
+
+            # positions from MAIA's own dots in stim_layer.png (same folder as the stillPicture.png). None if there's no layer
+            layer_positions = _loci_positions_from_layer(exam)
+            if layer_positions:
+                for stim in stim_data:
+                    stim['px_x'], stim['px_y'] = layer_positions.get(stim['stimulus_id'], (stim['px_x'], stim['px_y']))
+                exam['onh_px'] = layer_positions['stimulus_00']
+
+            exam['stimuli'] = stim_data
 
         return self.exams
 
@@ -212,7 +192,7 @@ class FundusOverlayRenderer:
 
                 # find the matching hex values to the sensitivity, as written in the enum
                 # '<0' is a given value, so need to account for that with black
-                colour_key = "<0" if sensitivity < 0 else str(sensitivity)
+                colour_key = "<0" if sensitivity < 0 else sensitivity
 
                 # draw the circles for the sensitivity values, adding the corresponding colour map
                 draw.ellipse([px_x - radius, px_y - radius, px_x + radius, px_y + radius],

@@ -2,11 +2,11 @@ import os
 from PIL import Image
 import csv
 import json
-from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8, MP_FOLDER_KEYS, QC_DIR, _save_fig, DATA_DIR
+from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8, MP_FOLDER_KEYS, QC_DIR, _save_fig, DATA_DIR, _stretch_to_uint8, _clahe
 from matplotlib import pyplot as plt
 import numpy as np
+import cv2
 from rtnls_registration import Registration
-from rtnls_registration.utils import plot_matches
 
 class FundusRegistrator:
     def __init__(self, exams, oct_dir, output_dir, aavb_font, folder_timestamp):
@@ -56,27 +56,33 @@ class FundusRegistrator:
         oct_mp_pairs = []
 
         for exam in self.exams:
-            # as far as I can see, the MAIA PDFs state that the first Baseline is used as the BL. I'm not sure what the
-            # second one is used for... point raised with Dalila
-            if exam['timepoint'].lower() == 'baseline' and exam['repeat'] == 1:
+            # baseline exams (either V1 or V2) use a '-1' placeholder for their ExamBaselineID ref. This changes the value to None
+            exam['ExamBaselineID'] = None if exam['ExamBaselineID'] == '-1' and exam['timepoint'].lower() in ['screening', 'baseline'] else exam['ExamBaselineID']
+
+        # create a set of ExamBaselineIDs for the patient eyes
+        baseline_exam_set = {str(e['ExamBaselineID']) for e in self.exams if e['timepoint'].lower() not in ['screening', 'baseline'] and e['ExamBaselineID']}
+
+        for exam in self.exams:
+            reference_baseline = exam['timepoint'].lower() in ('screening', 'baseline')
+            if reference_baseline and str(exam['ExamID']) not in baseline_exam_set:
                 continue
 
             eye = _normalise_eye(exam['Eye'])
-            timepoint = exam['timepoint'].lower()
+            timepoint = 'baseline' if reference_baseline else exam['timepoint'].lower()
 
             matches = [img for img in oct_scan_imgs if img['patient_id'] == exam['patient_id']
                        and img['exam_time'].lower() == timepoint and _normalise_eye(img['eye']) == eye]
 
             if not matches:
-                print(
-                    f"{exam['patient_id']}_{exam['ExamID']}: no OCT SLO found for {eye} eye at {exam['timepoint']}")
+                print(f"{exam['patient_id']}_{exam['ExamID']}: no OCT SLO found for {eye} eye at {exam['timepoint']}")
                 continue
 
             slo = matches[0]
             oct_mp_pairs.append({'patient_id': exam['patient_id'],
                                  'exam_id': exam['ExamID'],
+                                 'bl_exam_id': exam['ExamID'] if reference_baseline else exam['ExamBaselineID'],
                                  'eye': exam['Eye'],
-                                 'timepoint': exam['timepoint'],
+                                 'timepoint': 'Baseline' if reference_baseline else exam['timepoint'],
                                  'mp_still_path': exam['mp_still_path'],
                                  'stimuli': exam['stimuli'],
                                  'slo_path': slo['slo_path'],
@@ -87,31 +93,57 @@ class FundusRegistrator:
         for number, label in MP_FOLDER_KEYS.items():
             visit_order[label] = number
 
-        # sort the pairs by the patient_id>eye laterality>visit... this helps with the order of plots, which now
-        # are ordered by the timepoint
-        return sorted(oct_mp_pairs, key=lambda pair: (pair['patient_id'], pair['eye'],
-                                                      visit_order.get(pair['timepoint'], 99),
-                                                      int(pair['exam_id'])))
+        # sort the pairs by the patient_id>eye laterality>visit... this helps with the order of plots,
+        # which are now ordered by the timepoint
+        return sorted(oct_mp_pairs, key=lambda pair: (pair['patient_id'], pair['eye'], visit_order.get(pair['timepoint'], 99), int(pair['exam_id'])))
 
-    def mp_oct_fundus_registration(self, mp_oct_pairs, see_reg_matches=False):
+    def mp_oct_fundus_registration(self, mp_oct_pairs):
         registered_pairs = []
 
         for pair in mp_oct_pairs:
-
-            mp_img = Image.open(pair['mp_still_path']).transpose(Image.Transpose.ROTATE_90)
-            mp_img = _to_uint8(np.array(mp_img))
+            og_mp_img = np.array(Image.open(pair['mp_still_path']).transpose(Image.Transpose.ROTATE_90))
             slo_img = _to_uint8(np.array(Image.open(pair['slo_path'])))
 
-            # register MP to OCT SLO using the 'Retinalysis-registration' module - see runner.py call for Github link
-            registrator = Registration(max_rotation_deg=10)
-            transform = registrator(mp_img, slo_img)
+            # I have had a series of fails for the registration and there are some workarounds to better improve the
+            # number of anchor matches. However, this doesn't improve the matches for all. So I need some for loop
+            # to iterate over a series of compounding image manipulations of the original mp still picture.
+            # in order these are: stretch the 1st 99th %ile to 255> the usual uint8 conversion > Contrast Limited Adaptive Histogram Equalization on the
+            # stretched image. Keep the label of each image version so a printed record of the summary can be put up on the console
+            for version, mp_img in (('stretch', _stretch_to_uint8(og_mp_img)), ('>>8', _to_uint8(og_mp_img)),
+                                    ('stretch+blur+CLAHE', _clahe(cv2.GaussianBlur(_stretch_to_uint8(og_mp_img), ksize=(5, 5), sigmaX=0)))):
 
-            # number of matched points the registration was based on (0 means it failed)
-            n_matches = len(getattr(registrator, 'final_matches', []))
-            transform_summary = f'Registration based on {n_matches} matched points' if n_matches else 'Registration FAILED'
+                # register MP to OCT SLO using the 'Retinalysis-registration' module - see runner.py call for Github link
+                for max_rotation in (10, 20, 5):
+                    registration = Registration(max_rotation_deg=max_rotation)
+                    transform = registration(mp_img, slo_img)
+                    # number of matched points the registration was based on (0 means it failed)
+                    n_matches = len(getattr(registration, 'final_matches', []))
+
+                    # state the scale and rotation in deg so that the break can work if result within an acceptable range
+                    # of 1.75–1.90 ± 12° rotation and 1.82 scale (previously determined through troubleshooting)
+                    p = transform.apply(np.array([[0, 0], [100, 0]], dtype=float))
+                    scale = np.hypot(*(p[1] - p[0])) / 100
+                    rotation_deg = np.degrees(np.arctan2(*(p[1] - p[0])[::-1]))
+
+                    # this breaks at a successful series of fundus anchor matches and continues to the next reg img
+                    if n_matches and 1.75 < scale < 1.90 and abs(rotation_deg) < 12:
+                        break
+                else:
+                    # continue back to the next max rotation under the current image manipulation in the top for loop.
+                    # Break if there is a configuration of rotation and manipulation that gives a successful result
+                    # within the acceptable range
+                    continue
+                break
+            # otherwise, give no matches and print a FAIL
+            else:
+                n_matches = 0
+
+            transform_summary = (f'Registration based on {n_matches} matched points (scale {scale:.3f}, rotation {rotation_deg:+.1f}°, '
+                                 f'max_rotation {max_rotation}, image: {version})' if n_matches else 'Registration FAILED')
+
             print(f"{pair['exam_id']} {pair['timepoint']}: {transform_summary}")
 
-            # warp the MP image into the SLO'stim pixel frame (same size as the SLO)
+            # warp the MP image into the SLO's pixel frame (same size as the SLO)
             mp_warped = transform.warp(mp_img, slo_img.shape[:2])
 
             # create a 2 plot figure, showing the before and after registration
@@ -125,9 +157,6 @@ class FundusRegistrator:
             ax2.set_title(f'After registration', fontproperties=self.aavb_font)
             ax2.axis('off')
 
-            if see_reg_matches:
-                plot_matches(registrator)
-
             # add AAVBio font and add a stroke to the cyan and red label text
             fig.text(0.99, 0.94, 'MP scan (transformed)', color='#00FFFF', fontproperties=self.aavb_font, ha='right', va='bottom')
             fig.text(0.99, 0.91, 'OCT scan (fixed)', color='#FF0000', fontproperties=self.aavb_font, ha='right', va='bottom')
@@ -137,15 +166,16 @@ class FundusRegistrator:
             fig.text(0.5, 0.02, transform_summary, ha='center', va='bottom', font=self.aavb_font, fontsize=14)
             fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.07, wspace=0.02)
 
-            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'registration'), f"{pair['patient_id']}_{pair['eye']}_{pair['timepoint']}_{pair['exam_id']}")
-#
-            transf_coords = transform.apply(np.array([[stim['px_x'], stim['px_y']] for stim in pair['stimuli']]))
-            for stim, (t_x, t_y) in zip(pair['stimuli'], transf_coords):
-                stim.update({'transf_px_x': float(t_x), 'transf_px_y': float(t_y)})
+            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'registration'),
+                      f"{pair['patient_id']}_{pair['eye']}_{pair['timepoint']}_{pair['exam_id']}")
 
-            # Keep the transform data and the prepared images (i.e. transformed 8-bit MP scan and single channel SLO) for the final overlay
+            plt.close('all')
             if n_matches:
-                registered_pairs.append({**pair,'transform_data': transform,'mp_img': mp_img,'slo_img': _to_gray(slo_img),'transform_summary': transform_summary})
+                transf_coords = transform.apply(np.array([[stim['px_x'], stim['px_y']] for stim in pair['stimuli']]))
+                for stim, (t_x, t_y) in zip(pair['stimuli'], transf_coords):
+                    stim.update({'transf_px_x': float(t_x), 'transf_px_y': float(t_y)})
+
+                registered_pairs.append({**pair,'transform_data': transform,'mp_img': mp_img, 'slo_img': _to_gray(slo_img),'transform_summary': transform_summary})
 
         # Create a transform data dump csv file, save in output folder
         fields = ['patient_id', 'exam_id', 'eye', 'timepoint', 'transform_summary', 'transform_data']
