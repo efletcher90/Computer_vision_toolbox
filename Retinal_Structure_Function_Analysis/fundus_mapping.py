@@ -1,9 +1,12 @@
 import xmltodict
 import os
 import re
+import math
 from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import label, center_of_mass, binary_opening
+from scipy.spatial import cKDTree
 import numpy as np
-from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR, _loci_positions_from_layer
+from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR, GRID_10_2_ROWS_OD
 
 class MicroperimetryParser:
     def __init__(self, mp_dir, metadata_keys):
@@ -105,81 +108,97 @@ class MicroperimetryParser:
             xml_dict.update(sorted_stim_dict)
             all_xml_data.append(xml_dict)
 
-
-
-
-
         return all_xml_data
 
 class MicroperimetryCoordinateCalculator:
     def __init__(self, exams):
         self.exams = exams
 
-    # def calculate_stim_coordinates(self):
-    #     for exam in self.exams:
-    #         fundus_img = exam['mp_still_path']
-    #
-    #         with Image.open(fundus_img) as img:
-    #             width, height = img.size
-    #
-    #         scale = width / float(exam['fieldDegreesX'])
-    #         # gather grid centre point of current iamge and add the baseline PRL
-    #         centre_x = width / 2.0 + float(exam["baselinePRLX_pix"])
-    #         centre_y = height / 2.0 + float(exam["baselinePRLY_pix"])
-    #
-    #         # loop through the stimulus IDs and corresponding intensities and define their x/y pixels based on ray and angle_deg values.
-    #         # intensities, ray and angle_deg are stored in stimulus_xx dicts as a list (in that order).
-    #         # when calculated, values saved back to dict as list for unpacking/overlaying on png
-    #
-    #
-    #         for stim_keys, stim_vals in exam.items():
-    #             # found out that data for stimulus_00 is actually not used and is the measure of the ONH
-    #             if not stim_keys.startswith('stimulus_') or stim_keys == "stimulus_00":
-    #                 continue
-    #
-    #             # unpack the three data points from the nested list for each stim_key instance
-    #             final_intensity, ray, angle_deg = stim_vals
-    #
-    #             angle_rad = math.radians(angle_deg)
-    #             stim_data.append({
-    #                 "stimulus_id": stim_keys,
-    #                 "sensitivity_db": -1 if final_intensity > 0 else -final_intensity,
-    #                 # had to check online what to do with the radians etc for the coordinate location, will check this is right
-    #                 "px_x": centre_x + (ray * math.cos(angle_rad) * scale),
-    #                 "px_y": centre_y - (ray * math.cos(angle_rad) * scale),
-    #             })
-    #
-    #         # positions from MAIA's own dots in stim_layer.png (same folder as the stillPicture.png). None if there's no layer
-    #         stim_data = []
-    #         layer_positions = _loci_positions_from_layer(exam)
-    #         if layer_positions:
-    #             for stim in stim_data:
-    #                 stim['px_x'], stim['px_y'] = layer_positions.get(stim['stimulus_id'], (stim['px_x'], stim['px_y']))
-    #             exam['onh_px'] = layer_positions['stimulus_00']
-    #
-    #         exam['stimuli'] = stim_data
-    #
-    #     return self.exams
-
-    # using the loci overlay in the MP directory, get the coordinates from the overlay using the helper function
-    def calculate_stim_coordinates(self):
-        stim_data = []
+    def calculate_stim_coordinates(self, dot_radius_px=5):
         for exam in self.exams:
-            layer_positions = _loci_positions_from_layer(exam)
-            if layer_positions:
+            layer_path = os.path.join(os.path.dirname(exam['mp_still_path']), 'stim_layer.png')
+            if not os.path.exists(layer_path):
+                continue
+                Print(f"layer_path {layer_path} doesn't exist")
 
-                for stim_k, stim_v in exam.items():
-                    if not stim_k.startswith('stimulus_') or stim_k == 'stimulus_00':
-                        continue
-                    final_intensity = stim_v[0]
-                    px_x, px_y = layer_positions[stim_k]
-                    stim_data.append({'stimulus_id': stim_k,
-                                  'sensitivity_db': -1 if final_intensity > 0 else -final_intensity,'px_x': px_x,'px_y': px_y})
-                exam['onh_px'] = layer_positions['stimulus_00']
-                exam['stimuli'] = stim_data
+            alpha = np.array(Image.open(layer_path).convert('RGBA'))[..., 3] > 0
+
+            # for the mp overlay, keep the ~13 px dots and drop the thin sens number labels
+            yy, xx = np.ogrid[-dot_radius_px:dot_radius_px + 1, -dot_radius_px:dot_radius_px + 1]
+            dots = binary_opening(alpha, structure=xx ** 2 + yy ** 2 <= dot_radius_px ** 2)
+            labels, n_dots = label(dots)
+            centres = np.array(center_of_mass(dots, labels, range(1, n_dots + 1)))[:, ::-1]
+
+            # optic nerve (stimulus_00) is the dot furthest from the others, this finds it
+            onh_index = np.argmax(np.linalg.norm(centres - np.median(centres, axis=0), axis=1))
+            onh_xy, grid_xy = centres[onh_index], np.delete(centres, onh_index, axis=0)
+            centre_xy = grid_xy.mean(axis=0)
+
+            # Decide which eye the layout is from using the the optic nerve's laterality (i.e.right of the centre point = right eye, vice versa). Checked against the XML
+            right_eye = onh_xy[0] > centre_xy[0]
+            xml_right = str(exam['Eye']).strip().lower() in ('right', 'r', 'od')
+
+            # needed some AI help here for the tilt, arb levelling of the rows etc.
+
+            # the grid's tilt, measured from the layout's dots
+            # the median angle of every pair of neighbouring dots that sit side by side  ~2° apart
+            half_spacing_px = alpha.shape[1] / float(exam['fieldDegreesX'])
+            dist, nbr = cKDTree(grid_xy).query(grid_xy, k=5)
+            tilts = [math.atan2(v[1], v[0]) for i in range(len(grid_xy)) for d, k in zip(dist[i, 1:], nbr[i, 1:])
+                     for v in [grid_xy[k] - grid_xy[i]] if
+                     1.6 * half_spacing_px < d < 2.4 * half_spacing_px and v[0] > 0 and abs(v[1]) < 0.4 * v[0]]
+            rot = float(np.median(tilts)) if tilts else 0.0
+
+            # undo the grid's tilt so the rows are level, working with y pointing up
+            dx, dy = grid_xy[:, 0] - centre_xy[0], -(grid_xy[:, 1] - centre_xy[1])
+            level_x, level_y = dx * math.cos(rot) - dy * math.sin(rot), dx * math.sin(rot) + dy * math.cos(rot)
+
+            # group the dots into rows (top first) -- a new row starts wherever the height drops by more than half the spacing
+            order = np.argsort(-level_y)
+            rows, current = [], [order[0]]
+            for prev, i in zip(order[:-1], order[1:]):
+                if level_y[prev] - level_y[i] > half_spacing_px:
+                    rows.append(current)
+                    current = []
+                current.append(i)
+            rows.append(current)
+
+            # the rows must match the 10-2 shape (2, 6, 8, 8, 10, 10, 8, 8, 6, 2)
+            shape = [len(r) for r in rows]
+            expected = [len(r) for r in GRID_10_2_ROWS_OD]
+            if shape != expected:
+                print(
+                    f"{exam.get('patient_id')} {exam['Eye']} {exam.get('ExamID')}: {n_dots} dots, rows {shape}, tilt {math.degrees(rot):+.1f}° -- "
+                    f"not the 10-2 shape {expected}  <-- CHECK")
+                continue
+
+            # read each row left to right and give out the IDs (right eye as listed, left eye each row reversed)
+            layer_positions = {}
+            for row, ids in zip(rows, GRID_10_2_ROWS_OD):
+                row = sorted(row, key=lambda i: level_x[i])
+                for i, stim_num in zip(row, ids if right_eye else ids[::-1]):
+                    layer_positions[f'stimulus_{stim_num:02d}'] = (float(grid_xy[i, 0]), float(grid_xy[i, 1]))
+
+            print(f"{exam.get('patient_id')} {exam['Eye']} {exam.get('ExamID')}: {n_dots} dots, 68/68 placed by row, "
+                f"tilt {math.degrees(rot):+.1f}°, optic nerve on the {'right' if right_eye else 'left'}" + (
+                    '' if right_eye == xml_right else '  <-- CHECK: XML says the other eye'))
+
+            stim_data = []
+            for stim_k, stim_v in exam.items():
+                if not stim_k.startswith('stimulus_') or stim_k == 'stimulus_00':
+                    continue
+
+                final_intensity = stim_v[0]
+                px_x, px_y = layer_positions[stim_k]
+                stim_data.append({'stimulus_id': stim_k,
+                                  'sensitivity_db': -1 if final_intensity > 0 else -final_intensity,
+                                  'px_x': px_x,
+                                  'px_y': px_y})
+
+            exam['onh_px'] = (float(onh_xy[0]), float(onh_xy[1]))
+            exam['stimuli'] = stim_data
 
         return self.exams
-
 
 class FundusOverlayRenderer:
     def __init__(self, exams, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font):

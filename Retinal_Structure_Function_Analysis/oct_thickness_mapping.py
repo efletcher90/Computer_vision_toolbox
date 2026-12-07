@@ -36,10 +36,10 @@ class OctThicknessMapper:
         for pair in self.registered_pairs:
             plt.figure(figsize=(6, 6))
             plt.imshow(pair['slo_img'], cmap='gray')
+
             plt.contour(_clean_mask(pair['ez_thickness_map'][1], 0.5), levels=[0.5], colors='red')
             plt.contour(_clean_mask(pair['rpe_thickness_map'][1], 0.5), levels=[0.5], colors='blue')
 
-            box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
             plt.text(0.03, 0.07, f'EZ loss (EZ–RPE @ 0 µm)', color='red', transform=plt.gca().transAxes, va='top', ha='left', fontsize=8)
             plt.text(0.03, 0.03, 'RPE loss (RPE–BM @ 0 µm)', color='blue', transform=plt.gca().transAxes, va='top', ha='left', fontsize=8)
             plt.grid(alpha=0.3, color='white')

@@ -66,6 +66,9 @@ class FundusRegistrator:
             reference_baseline = exam['timepoint'].lower() in ('screening', 'baseline')
             if reference_baseline and str(exam['ExamID']) not in baseline_exam_set:
                 continue
+            if 'stimuli' not in exam:
+                print(f"{exam['patient_id']} {exam['ExamID']}: no stimulus positions, so not paired")
+                continue
 
             eye = _normalise_eye(exam['Eye'])
             timepoint = 'baseline' if reference_baseline else exam['timepoint'].lower()
@@ -82,6 +85,7 @@ class FundusRegistrator:
                                  'exam_id': exam['ExamID'],
                                  'bl_exam_id': exam['ExamID'] if reference_baseline else exam['ExamBaselineID'],
                                  'eye': exam['Eye'],
+                                 'grid': exam['GridUsed'],
                                  'timepoint': 'Baseline' if reference_baseline else exam['timepoint'],
                                  'mp_still_path': exam['mp_still_path'],
                                  'stimuli': exam['stimuli'],
@@ -99,7 +103,6 @@ class FundusRegistrator:
 
     def mp_oct_fundus_registration(self, mp_oct_pairs):
         registered_pairs = []
-
         for pair in mp_oct_pairs:
             og_mp_img = np.array(Image.open(pair['mp_still_path']).transpose(Image.Transpose.ROTATE_90))
             slo_img = _to_uint8(np.array(Image.open(pair['slo_path'])))

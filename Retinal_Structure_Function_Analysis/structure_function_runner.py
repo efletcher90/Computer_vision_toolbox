@@ -5,7 +5,7 @@ from Retinal_Structure_Function_Analysis.structure_function_stats import Structu
 from Retinal_Structure_Function_Analysis.structure_function_evaluation import StructureFunctionAnalysis
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
                                                                     AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
-                                                                    _create_sf_data_table, _save_csv, _print_mp_metadata)
+                                                                    _create_sf_data_table, _save_csv)
 import os
 import time
 from matplotlib.font_manager import FontProperties
@@ -14,10 +14,6 @@ def main(metadata_grab=False):
     timestamp=time.strftime("%Y-%m-%d_%H%M")
     run_dir = os.path.join(OUTPUT_DIR, f"run_{timestamp}")
     aavb_font = FontProperties(fname=AAVB_FONT, size=10)
-
-    # grab additional metadata from the xml, if needed
-    if metadata_grab:
-        _print_mp_metadata(data_name='GridUsed')
 
     # Create mp_parser instance to gather microperimetry (mp) data from the xml files
     mp_parser = MicroperimetryParser(MP_DIR, METADATA_KEYS)
@@ -31,6 +27,7 @@ def main(metadata_grab=False):
     # Transform MP still image to OCT SLO using Retinalysis-registration
     # https://github.com/Eyened/retinalysis-registration
     registrator = FundusRegistrator(exams_with_coords, OCT_DIR, run_dir, aavb_font, timestamp)
+
     oct_files = registrator.get_oct_list()
 
     mp_oct_pairs = registrator.match_oct_with_mp(oct_files)
@@ -43,13 +40,12 @@ def main(metadata_grab=False):
 
     overlay_renderer.draw_mp_data_to_maia_scan()
     registered_pairs = registrator.mp_oct_fundus_registration(mp_oct_pairs)
-
     thickness_mapper = OctThicknessMapper(registered_pairs, EZ_LUT, RPE_LUT, aavb_font)
     thickness_mapper.get_pixel_thickness_values()
 
-    # EZ-loss outline on each SLO (thickness maps must line up with the SLO)
+    # EZ-loss outline on each SLO (thickness maps must line up with the SLO) - set the clean mask flag to True
+    # if the helper function should be used on the raw contour overlays (keep False for abs raw images)
     thickness_mapper.raw_layer_loss_maps_to_slo()
-
     thickness_mapper.overlay_rgb_maps()
 
     overlay_renderer.overlay_thickness_maps_to_oct(registered_pairs)
@@ -77,7 +73,7 @@ def main(metadata_grab=False):
     # Run stats at end. Instantiate a sf_stats object
     sf_stats = StructureFunctionStatistics(sf_data, timestamp, run_dir)
 
-    print('sf_data rows:', len(sf_data), '| EZ perilesion rows:', len(sf_perilesion_ez), '| RPE perilesion rows:', len(sf_perilesion_rpe))
+    print('sf_data rows:', len(sf_data), '// EZ perilesion rows:', len(sf_perilesion_ez), '// RPE perilesion rows:', len(sf_perilesion_rpe))
     print('sf_data keys:', list(sf_data[0].keys()) if sf_data else 'EMPTY')
 
     # Structure-function plots: sensitivity vs thickness under each stimulus (all loci)

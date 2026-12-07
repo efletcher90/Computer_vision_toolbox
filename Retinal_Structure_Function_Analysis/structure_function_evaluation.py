@@ -125,13 +125,13 @@ class StructureFunctionAnalysis:
             fig = plt.figure(figsize=(6, 6))
             plt.imshow(pair['slo_img'], cmap='gray')
             plt.grid(alpha=0.3, color='white', linestyle='-')
-            sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=90, linewidths=1, edgecolors='white')
+            sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=40)
 
             # Add the sens value to the loci for clarity - change location depending on which eye it's for
             if pair['eye'].strip().lower() in ('os', 'left', 'l'):
-                text_loc = ('top', 'right')
+                text_loc = ('right', 'top')
             else:
-                text_loc = ('bottom', 'left')
+                text_loc = ('left', 'bottom')
 
             for stim in stimuli:
                 sensitivity = stim['sensitivity_db']
@@ -145,16 +145,16 @@ class StructureFunctionAnalysis:
             # circle the stimuli closest to the loss border at baseline, keep these circled for the remaining visits
             for stim in stimuli:
                 if stim['stimulus_id'] in baseline:
-                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=30, facecolors='none', edgecolors=layer_colour[layer], linewidths=1)
+                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=40, facecolors='none', edgecolors=layer_colour[layer], linewidths=2)
 
             # for now I don't want the 20 micro 'disrupted' to be included
             # if layer == 'EZ':
             #     plt.contour(disrupted, levels=[0.5], colors='blue', linewidths=1)
             #     plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='blue',transform=plt.gca().transAxes)
 
-            # the baseline outline, faint, on later visits
-            if pair['timepoint'] != 'Baseline' and eye_key in bl_loss_masks:
-                plt.contour(bl_loss_masks[eye_key], levels=[0.5], alpha=0.5, colors=layer_colour[layer], linewidths=1, linestyles='-')
+            # # the baseline outline, faint, on later visits
+            # if pair['timepoint'] != 'Baseline' and eye_key in bl_loss_masks:
+            #     plt.contour(bl_loss_masks[eye_key], levels=[0.5], alpha=0.5, colors=layer_colour[layer], linewidths=1, linestyles='-')
 
             # plt.contourf(loss,levels=[0.5, 1.5],colors=layer_colour[layer],alpha=0.3)
             plt.contour(loss, levels=[0.5], colors=layer_colour[layer], linewidths=1)
@@ -349,11 +349,9 @@ class StructureFunctionAnalysis:
                         ax.contour(scan[f'{layer.lower()}_loss_mask'], levels=[0.5], colors='blue', linewidths=1.5)
 
                     ax.scatter(xs, ys, c='black', s=14)
-
                     for stim in stims:
                         sensitivity = stim['sensitivity_db']
-                        ax.text(stim['transf_px_x'], stim['transf_px_y'],
-                                '<0' if sensitivity < 0 else str(sensitivity),
+                        ax.text(stim['transf_px_x'], stim['transf_px_y'],'<0' if sensitivity < 0 else str(sensitivity),
                                 ha='center', va='center', fontsize=5, color='white')
 
                     ax.set_title(f"{scan['timepoint']} - {layer} layer (ExamID: {scan['exam_id']})", fontsize=10)
@@ -363,17 +361,11 @@ class StructureFunctionAnalysis:
                 im = row[2].imshow(scan['kriged_db_map'], cmap=self.mp_cmap, norm=mp_norm, alpha=0.8)
                 row[2].set_title(f"{scan['timepoint']}: Kriged sensitivity", fontsize=9)
 
-                # zoom every panel to the stimulus grid, so the lesion fills the panel
-                for ax in row:
-                    ax.set_xlim(min(xs) - margin_px, max(xs) + margin_px)
-                    ax.set_ylim(max(ys) + margin_px, min(ys) - margin_px)
-                    ax.scatter(xs, ys, c='black', s=14)
-
-                    for stim in stims:
-                        sensitivity = stim['sensitivity_db']
-                        ax.text(stim['transf_px_x'], stim['transf_px_y'], '<0' if sensitivity < 0 else str(sensitivity),
-                                ha='center', va='center', fontsize=4, color=_stim_text_hex(sensitivity))
-
+                # # zoom every panel to the stimulus grid, so the lesion fills the panel
+                # for ax in row:
+                #     ax.set_xlim(min(xs) - margin_px, max(xs) + margin_px)
+                #     ax.set_ylim(max(ys) + margin_px, min(ys) - margin_px)
+                #     ax.scatter(xs, ys, c='black', s=14)
 
             colour_bar = fig.colorbar(im, ax=axes, ticks=range(0, 37, 6), label='Sensitivity (dB)', fraction=0.02)
             colour_bar.minorticks_off()

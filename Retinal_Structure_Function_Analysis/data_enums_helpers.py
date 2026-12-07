@@ -2,10 +2,9 @@ import csv
 import pandas as pd
 from pathlib import Path
 import matplotlib.pyplot as plt
-from scipy.ndimage import binary_closing, binary_fill_holes, center_of_mass, gaussian_filter, binary_opening, label
+from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter, binary_opening, label
 import cv2
 import os
-import math
 import numpy as np
 import PIL.Image as Image
 from matplotlib.colors import ListedColormap
@@ -13,11 +12,11 @@ import statsmodels.formula.api as smf
 
 # --- Enums -------- #
 # dir for mp and oct data
-# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
+PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
 # OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
 
 # for dev work, limited input examples
-PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
+# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
 OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
 
 MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
@@ -26,12 +25,12 @@ EZ_LUT = str(PATH_START/Path(r'EZ_RPE_scalebar_LUT.csv'))
 RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
 
 # ---- Fn standardising saving outputs ---
-RESULTS_DIR = '01_results'          # LMM and other stats figures for dissemination etc
-PER_EYE_DIR = '02_per_eye'          # one bundled figure per eye, visits as rows
-PERILESION_DIR = '03_perilesion'    # perilesion plots and analyses
-QC_DIR = '04_qc'                    # pipeline checks --- opened when something looks off i.e. grid centres
-DATA_DIR = 'csv_data_dumps'                   # csv files of what's been processed
-SHOW_PLOTS = False                  # True pauses at each figure for debugging and a looksee
+RESULTS_DIR = '01_results'
+PER_EYE_DIR = '02_per_eye'
+PERILESION_DIR = '03_perilesion'
+QC_DIR = '04_qc'
+DATA_DIR = 'csv_data_dumps'
+SHOW_PLOTS = False
 
 # Saving functions for the figures produced in the pipeline
 def _save_fig(fig, run_dir, subfolder, name, show=None):
@@ -78,6 +77,18 @@ MP_FOLDER_KEYS = {'V1':'Screening', 'V2':'Baseline', 'V3':'Month6', 'V4':'Month1
 METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'GridUsed', 'fieldDegreesX', 'fieldDegreesY', 'examPRLX_pix',
                  'examPRLY_pix', 'baselinePRLX_pix', 'baselinePRLY_pix', 'baselineShiftX_pix', 'baselineShiftY_pix',
                   'fixationCenterX', 'fixationCenterY']
+
+# Loci stimulus ID  in order for a right eye, reverse the rows for the left eye --- needed for the ID assignment
+GRID_10_2_ROWS_OD = [[64, 63],
+                     [46, 45, 44, 43, 42, 41],
+                     [47, 25, 24, 23, 22, 21, 20, 40],
+                     [48, 26, 10, 9, 8, 7, 19, 39],
+                     [65, 49, 27, 11, 3, 2, 6, 18, 38, 62],
+                     [66, 50, 28, 12, 4, 5, 17, 37, 61, 69],
+                     [51, 29, 13, 14, 15, 16, 36, 60],
+                     [52, 30, 31, 32, 33, 34, 35, 59],
+                     [53, 54, 55, 56, 57, 58],
+                     [67, 68]]
 
 # microperimetry db colour values, as shown in PDF files
 DB_COLOUR_VALUES = {'<0': '#000000', '0': '#672B8D', '1': '#842577', '2': '#A31E5C', '3': '#C41E40', '4': '#E11E27',
@@ -199,7 +210,7 @@ def _clean_mask(thickness, max_um, smooth_sigma_px=0, close_gaps_px=8):
     return mask
 
 # create a table for csv export. One row per stimulus per visit. The scan's identifiers plus everything stored on that stimulus
-def _create_sf_data_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint')):
+def _create_sf_data_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint', 'grid')):
     return [{**{k: scan[k] for k in scan_keys}, **stim} for scan in registered_pairs for stim in scan['stimuli']]
 
 def _p_text(p):
@@ -227,66 +238,3 @@ def _fit_lmm(df, formula):
     print(result.summary())
 
     return result
-
-# ------- debugging functions ------------------
-def _loci_positions_from_layer(exam, dot_radius_px=4):
-    layer_path = os.path.join(os.path.dirname(exam['mp_still_path']), 'stim_layer.png')
-    if not os.path.exists(layer_path):
-        return None
-    alpha = np.array(Image.open(layer_path).convert('RGBA'))[..., 3] > 0
-
-    # keep the ~13 px dots, drop the thin number labels (an opening with a disc of radius 5 removes text strokes)
-    yy, xx = np.ogrid[-dot_radius_px:dot_radius_px + 1, -dot_radius_px:dot_radius_px + 1]
-    dots = binary_opening(alpha, structure=xx ** 2 + yy ** 2 <= dot_radius_px ** 2)
-    labels, n_dots = label(dots)
-    centres = np.array(center_of_mass(dots, labels, range(1, n_dots + 1)))[:, ::-1]
-
-    # optic nerve (stimulus_00) is the dot furthest from the others, this finds it
-    onh_index = np.argmax(np.linalg.norm(centres - np.median(centres, axis=0), axis=1))
-    onh_xy, grid_xy = centres[onh_index], np.delete(centres, onh_index, axis=0)
-
-    # the grid is symmetric, so its centre is the mean of its dots
-    centre_xy = grid_xy.mean(axis=0)
-    scale = alpha.shape[1] / float(exam['fieldDegreesX'])
-
-    # each stimulus's grid position in degrees calculated from its ray and angle - needed help on this one!
-    stim_deg = {k: (v[1] * math.cos(math.radians(v[2])), v[1] * math.sin(math.radians(v[2])))
-                for k, v in exam.items() if k.startswith('stimulus_') and k != 'stimulus_00'}
-
-    # each dot's grid position in degrees (image y runs down, so flip it), then the stimulus at that grid position
-    positions = {}
-    for x, y in grid_xy:
-        dot_deg = ((x - centre_xy[0]) / scale, -(y - centre_xy[1]) / scale)
-        stim_id = min(stim_deg, key=lambda k: math.dist(stim_deg[k], dot_deg))
-        positions[stim_id] = (float(x), float(y))
-
-    positions['stimulus_00'] = (float(onh_xy[0]), float(onh_xy[1]))
-
-    # checks: 69 dots, one dot per stimulus, and the optic nerve on the expected side (e.g. left for left eyes)
-    onh_left = onh_xy[0] < centre_xy[0]
-    eye_left = str(exam['Eye']).strip().lower() in ('left', 'l', 'os')
-
-    print(f"{exam.get('patient_id')} {exam['Eye']} {exam.get('ExamID')}: {n_dots} dots, "
-          f"{len(positions) - 1}/{len(stim_deg)} stimuli placed, grid centre ({centre_xy[0]:.0f}, {centre_xy[1]:.0f}), "
-          f"optic nerve on the {'left' if onh_left else 'right'}" + ('' if onh_left == eye_left else '  <-- CHECK: unexpected side'))
-
-    return positions
-
-# change the metadata name from the Header to print all in the mp dir. Currently set to the GridUsed
-def _print_mp_metadata(data_name=None):
-    metadata_count = Counter()
-    for dirpath, _, filenames in os.walk(MP_DIR):
-        for name in filenames:
-            if name.lower() != 'projection.xml':
-                continue
-            with open(os.path.join(dirpath, name), 'rb') as f:
-                header = xmltodict.parse(f.read())['MitProjection']['Header']
-
-            # cahnge the data name if not GridUsed
-            data = header.get(data_name)
-            metadata_count[data] += 1
-            print(f"{data_name} {data:>4} | ExamID {header.get('ExamID'):>5} | {header.get('Eye'):<5} | {dirpath}")
-
-    print(f'\nExams per {data_name}:', dict(metadata_count))
-
-print_mp_metadata()
