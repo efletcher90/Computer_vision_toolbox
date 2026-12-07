@@ -13,12 +13,12 @@ import statsmodels.formula.api as smf
 
 # --- Enums -------- #
 # dir for mp and oct data
-PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
-OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
+# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
+# OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
 
 # for dev work, limited input examples
-# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
-# OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
+PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
+OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
 
 MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
 OCT_DIR = str(PATH_START/Path(r'OCT_Cleveland_masks'))
@@ -75,7 +75,7 @@ AAVB_DRKGRN, AAVB_LITGRN = ["#00443E", "#BBFFAF"]
 MP_FOLDER_KEYS = {'V1':'Screening', 'V2':'Baseline', 'V3':'Month6', 'V4':'Month12', 'V5':'Month18', 'V6':'Month24'}
 
 # wanted keys to patient metadata stored in 'projection.xml' dict
-METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'fieldDegreesX', 'fieldDegreesY', 'examPRLX_pix',
+METADATA_KEYS = ['ExamID', 'ExamBaselineID', 'Age', 'Eye', 'DateTime', 'GridUsed', 'fieldDegreesX', 'fieldDegreesY', 'examPRLX_pix',
                  'examPRLY_pix', 'baselinePRLX_pix', 'baselinePRLY_pix', 'baselineShiftX_pix', 'baselineShiftY_pix',
                   'fixationCenterX', 'fixationCenterY']
 
@@ -271,3 +271,22 @@ def _loci_positions_from_layer(exam, dot_radius_px=4):
           f"optic nerve on the {'left' if onh_left else 'right'}" + ('' if onh_left == eye_left else '  <-- CHECK: unexpected side'))
 
     return positions
+
+# change the metadata name from the Header to print all in the mp dir. Currently set to the GridUsed
+def _print_mp_metadata(data_name=None):
+    metadata_count = Counter()
+    for dirpath, _, filenames in os.walk(MP_DIR):
+        for name in filenames:
+            if name.lower() != 'projection.xml':
+                continue
+            with open(os.path.join(dirpath, name), 'rb') as f:
+                header = xmltodict.parse(f.read())['MitProjection']['Header']
+
+            # cahnge the data name if not GridUsed
+            data = header.get(data_name)
+            metadata_count[data] += 1
+            print(f"{data_name} {data:>4} | ExamID {header.get('ExamID'):>5} | {header.get('Eye'):<5} | {dirpath}")
+
+    print(f'\nExams per {data_name}:', dict(metadata_count))
+
+print_mp_metadata()

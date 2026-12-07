@@ -49,9 +49,11 @@ class StructureFunctionAnalysis:
 
             # px distance of each stimulus loci from the ret_layer loss border -- neg. inside the lesion, positive outside
             signed = np.where(loss, -distance_transform_edt(loss), distance_transform_edt(~loss))
+            # for s in pair['stimuli']:
+            #     s[layer_dist_px] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
+
             for s in pair['stimuli']:
                 s[layer_dist_px] = float(signed[int(round(s['transf_px_y'])), int(round(s['transf_px_x']))])
-
                 # save the degree here as well, just divide by 51.2 (which will almost always be the px_per_deg var
                 s[layer_dist_px.replace('_px', '_deg')] = s[layer_dist_px] / self.px_per_deg
 
@@ -125,17 +127,25 @@ class StructureFunctionAnalysis:
             plt.grid(alpha=0.3, color='white', linestyle='-')
             sc = plt.scatter(xs, ys, c=sens_range, cmap=self.mp_cmap, norm=mp_norm, s=90, linewidths=1, edgecolors='white')
 
-            # Add the sens value to the loci for clarity
+            # Add the sens value to the loci for clarity - change location depending on which eye it's for
+            if pair['eye'].strip().lower() in ('os', 'left', 'l'):
+                text_loc = ('top', 'right')
+            else:
+                text_loc = ('bottom', 'left')
+
             for stim in stimuli:
                 sensitivity = stim['sensitivity_db']
-                plt.text(stim['transf_px_x'], stim['transf_px_y'], '<0' if sensitivity < 0 else str(sensitivity), ha='center', va='center',
-                         fontsize=5, color=_stim_text_hex(sensitivity)
+                # move the stim id based on laterality
+                plt.text(stim['transf_px_x'] + (-13 if pair['eye'].strip().lower() in ('os', 'left', 'l') else 13),
+                         stim['transf_px_y'] + (13 if pair['eye'].strip().lower() in ('os', 'left', 'l') else -13)
+                         , '<0' if sensitivity < 0 else str(sensitivity), ha=text_loc[0], va=text_loc[1],
+                         fontsize=5, color='white'
                          )
 
-            # circle the stimuli closest outside the loss border
+            # circle the stimuli closest to the loss border at baseline, keep these circled for the remaining visits
             for stim in stimuli:
                 if stim['stimulus_id'] in baseline:
-                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=90, facecolors='none', edgecolors=layer_colour[layer], linewidths=2)
+                    plt.scatter(stim['transf_px_x'], stim['transf_px_y'], s=30, facecolors='none', edgecolors=layer_colour[layer], linewidths=1)
 
             # for now I don't want the 20 micro 'disrupted' to be included
             # if layer == 'EZ':
@@ -209,10 +219,7 @@ class StructureFunctionAnalysis:
                         f"{scan['exam_id']} {scan['timepoint']} {stim['stimulus_id']}: at ({x:.0f}, {y:.0f}) on a {ez_um.shape[1]}x{ez_um.shape[0]} SLO")
 
                 # square window around the stimulus, and the pixels within its disk. Indexing is [row, column] = [y, x] --- got some AI help here!
-                # square window around the stimulus, clipped to the image edges (stimuli near or past the edge still work)
-                y0, y1 = np.clip([y_int - self.stim_radius, y_int + self.stim_radius + 1], 0, ez_um.shape[0])
-                x0, x1 = np.clip([x_int - self.stim_radius, x_int + self.stim_radius + 1], 0, ez_um.shape[1])
-                window = np.s_[y0:y1, x0:x1]
+                window = np.s_[y_int - self.stim_radius:y_int + self.stim_radius + 1, x_int - self.stim_radius:x_int + self.stim_radius + 1]
                 yy, xx = np.ogrid[window]
                 disk = (xx - x) ** 2 + (yy - y) ** 2 <= self.stim_radius ** 2
 
@@ -265,6 +272,12 @@ class StructureFunctionAnalysis:
             scan['kriging_variance_map'] = kriging_variance_map
             scan['kriging_model'] = ok
 
+            # for stim in stimuli:
+            #     x_int, y_int = int(round(stim['transf_px_x'])), int(round(stim['transf_px_y']))
+            #     stim['kriged_db'] = float(scan['kriged_db_map'][y_int, x_int])
+            #     stim['kriging_variance_db2'] = float(kriging_variance_map[y_int, x_int])
+
+            # read the kriged map (and its variance) at each stimulus centre; stimuli outside the SLO get NaN
             for stim in stimuli:
                 x_int, y_int = int(round(stim['transf_px_x'])), int(round(stim['transf_px_y']))
                 stim['kriged_db'] = float(scan['kriged_db_map'][y_int, x_int])

@@ -5,15 +5,19 @@ from Retinal_Structure_Function_Analysis.structure_function_stats import Structu
 from Retinal_Structure_Function_Analysis.structure_function_evaluation import StructureFunctionAnalysis
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
                                                                     AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
-                                                                    _create_sf_data_table, _save_csv)
+                                                                    _create_sf_data_table, _save_csv, _print_mp_metadata)
 import os
 import time
 from matplotlib.font_manager import FontProperties
 
-def main(debug_grid_checks=True):
+def main(metadata_grab=False):
     timestamp=time.strftime("%Y-%m-%d_%H%M")
     run_dir = os.path.join(OUTPUT_DIR, f"run_{timestamp}")
     aavb_font = FontProperties(fname=AAVB_FONT, size=10)
+
+    # grab additional metadata from the xml, if needed
+    if metadata_grab:
+        _print_mp_metadata(data_name='GridUsed')
 
     # Create mp_parser instance to gather microperimetry (mp) data from the xml files
     mp_parser = MicroperimetryParser(MP_DIR, METADATA_KEYS)
@@ -25,8 +29,7 @@ def main(debug_grid_checks=True):
     exams_with_coords = coord_calculator.calculate_stim_coordinates()
 
     # Transform MP still image to OCT SLO using Retinalysis-registration
-    # # https://github.com/Eyened/retinalysis-registration
-
+    # https://github.com/Eyened/retinalysis-registration
     registrator = FundusRegistrator(exams_with_coords, OCT_DIR, run_dir, aavb_font, timestamp)
     oct_files = registrator.get_oct_list()
 

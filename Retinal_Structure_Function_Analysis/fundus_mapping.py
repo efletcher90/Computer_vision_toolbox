@@ -1,7 +1,6 @@
 import xmltodict
 import os
 import re
-import math
 from PIL import Image, ImageDraw, ImageFont
 import numpy as np
 from data_enums_helpers import _to_uint8, _stim_text_hex, _normalise_eye, MP_FOLDER_KEYS, _save_img, QC_DIR, _loci_positions_from_layer
@@ -106,56 +105,81 @@ class MicroperimetryParser:
             xml_dict.update(sorted_stim_dict)
             all_xml_data.append(xml_dict)
 
+
+
+
+
         return all_xml_data
 
 class MicroperimetryCoordinateCalculator:
     def __init__(self, exams):
         self.exams = exams
 
+    # def calculate_stim_coordinates(self):
+    #     for exam in self.exams:
+    #         fundus_img = exam['mp_still_path']
+    #
+    #         with Image.open(fundus_img) as img:
+    #             width, height = img.size
+    #
+    #         scale = width / float(exam['fieldDegreesX'])
+    #         # gather grid centre point of current iamge and add the baseline PRL
+    #         centre_x = width / 2.0 + float(exam["baselinePRLX_pix"])
+    #         centre_y = height / 2.0 + float(exam["baselinePRLY_pix"])
+    #
+    #         # loop through the stimulus IDs and corresponding intensities and define their x/y pixels based on ray and angle_deg values.
+    #         # intensities, ray and angle_deg are stored in stimulus_xx dicts as a list (in that order).
+    #         # when calculated, values saved back to dict as list for unpacking/overlaying on png
+    #
+    #
+    #         for stim_keys, stim_vals in exam.items():
+    #             # found out that data for stimulus_00 is actually not used and is the measure of the ONH
+    #             if not stim_keys.startswith('stimulus_') or stim_keys == "stimulus_00":
+    #                 continue
+    #
+    #             # unpack the three data points from the nested list for each stim_key instance
+    #             final_intensity, ray, angle_deg = stim_vals
+    #
+    #             angle_rad = math.radians(angle_deg)
+    #             stim_data.append({
+    #                 "stimulus_id": stim_keys,
+    #                 "sensitivity_db": -1 if final_intensity > 0 else -final_intensity,
+    #                 # had to check online what to do with the radians etc for the coordinate location, will check this is right
+    #                 "px_x": centre_x + (ray * math.cos(angle_rad) * scale),
+    #                 "px_y": centre_y - (ray * math.cos(angle_rad) * scale),
+    #             })
+    #
+    #         # positions from MAIA's own dots in stim_layer.png (same folder as the stillPicture.png). None if there's no layer
+    #         stim_data = []
+    #         layer_positions = _loci_positions_from_layer(exam)
+    #         if layer_positions:
+    #             for stim in stim_data:
+    #                 stim['px_x'], stim['px_y'] = layer_positions.get(stim['stimulus_id'], (stim['px_x'], stim['px_y']))
+    #             exam['onh_px'] = layer_positions['stimulus_00']
+    #
+    #         exam['stimuli'] = stim_data
+    #
+    #     return self.exams
+
+    # using the loci overlay in the MP directory, get the coordinates from the overlay using the helper function
     def calculate_stim_coordinates(self):
+        stim_data = []
         for exam in self.exams:
-            fundus_img = exam['mp_still_path']
-
-            with Image.open(fundus_img) as img:
-                width, height = img.size
-
-            scale = width / float(exam['fieldDegreesX'])
-            # gather grid centre point of current iamge and add the baseline PRL
-            centre_x = width / 2.0 + float(exam["baselinePRLX_pix"])
-            centre_y = height / 2.0 + float(exam["baselinePRLY_pix"])
-
-            # loop through the stimulus IDs and corresponding intensities and define their x/y pixels based on ray and angle_deg values.
-            # intensities, ray and angle_deg are stored in stimulus_xx dicts as a list (in that order).
-            # when calculated, values saved back to dict as list for unpacking/overlaying on png
-
-            stim_data = []
-            for stim_keys, stim_vals in exam.items():
-                # found out that data for stimulus_00 is actually not used and is the measure of the ONH
-                if not stim_keys.startswith('stimulus_') or stim_keys == "stimulus_00":
-                    continue
-
-                # unpack the three data points from the nested list for each stim_key instance
-                final_intensity, ray, angle_deg = stim_vals
-
-                angle_rad = math.radians(angle_deg)
-                stim_data.append({
-                    "stimulus_id": stim_keys,
-                    "sensitivity_db": -1 if final_intensity > 0 else -final_intensity,
-                    # had to check online what to do with the radians etc for the coordinate location, will check this is right
-                    "px_x": centre_x + (ray * math.cos(angle_rad) * scale),
-                    "px_y": centre_y - (ray * math.cos(angle_rad) * scale),
-                })
-
-            # positions from MAIA's own dots in stim_layer.png (same folder as the stillPicture.png). None if there's no layer
             layer_positions = _loci_positions_from_layer(exam)
             if layer_positions:
-                for stim in stim_data:
-                    stim['px_x'], stim['px_y'] = layer_positions.get(stim['stimulus_id'], (stim['px_x'], stim['px_y']))
-                exam['onh_px'] = layer_positions['stimulus_00']
 
-            exam['stimuli'] = stim_data
+                for stim_k, stim_v in exam.items():
+                    if not stim_k.startswith('stimulus_') or stim_k == 'stimulus_00':
+                        continue
+                    final_intensity = stim_v[0]
+                    px_x, px_y = layer_positions[stim_k]
+                    stim_data.append({'stimulus_id': stim_k,
+                                  'sensitivity_db': -1 if final_intensity > 0 else -final_intensity,'px_x': px_x,'px_y': px_y})
+                exam['onh_px'] = layer_positions['stimulus_00']
+                exam['stimuli'] = stim_data
 
         return self.exams
+
 
 class FundusOverlayRenderer:
     def __init__(self, exams, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font):
