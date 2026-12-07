@@ -31,7 +31,7 @@ class StructureFunctionStatistics:
             df = all_rows[all_rows['sensitivity_db'] >= 0]
         df = df.dropna(subset=list(predictor_cols)).copy()
 
-        formula = 'Outcome: sensitivity_db ~ ' + ' + '.join(predictor_cols) + (' + C(timepoint)' if adjust_for_visit else '')
+        formula = 'sensitivity_db ~ ' + ' + '.join(predictor_cols) + (' + C(timepoint)' if adjust_for_visit else '')
         result = _fit_lmm(df, formula)
 
         fig, axes = plt.subplots(1, len(predictor_cols), figsize=(5.5 * len(predictor_cols), 4.5), sharey=True, squeeze=False)
