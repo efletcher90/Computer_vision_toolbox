@@ -112,39 +112,39 @@ class StructureFunctionStatistics:
         _save_fig(fig, self.output_dir, RESULTS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
         return result
 
-def sensitivity_per_visit_bland_altman(self, colour, method='both'):
-    df = pd.DataFrame(self.sf_data)
-    df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
+    def sensitivity_per_visit_bland_altman(self, colour, method=None):
+        df = pd.DataFrame(self.sf_data)
+        df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
 
-    # One panel per visit, study order, shared axes so bias/LoA compare across visits
-    visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
-    fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True, squeeze=False)
+        # One panel per visit, study order, shared axes so bias/LoA compare across visits
+        visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
+        fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True, squeeze=False)
 
-    for ax, visit in zip(axes[0], visits):
-        d = df[df['timepoint'] == visit]
-        pg.plot_blandaltman(x=d['sensitivity_db'], y=d['eos_sensitivity_db'], color=colour[0],
-                            edgecolor='white', s=40, alpha=0.6, annotate=False, ax=ax)
+        for ax, visit in zip(axes[0], visits):
+            d = df[df['timepoint'] == visit]
+            pg.plot_blandaltman(x=d['sensitivity_db'], y=d['eos_sensitivity_db'], color=colour[0],
+                                edgecolor='white', s=40, alpha=0.6, annotate=False, ax=ax)
 
-        lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
-        ax.axhline(0, color='black', linestyle=':', linewidth=1)
-        bias.set_color('darkgreen'); upper.set_color('green'); lower.set_color('green')
+            lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
+            ax.axhline(0, color='black', linestyle=':', linewidth=1)
+            bias.set_color('darkgreen'); upper.set_color('green'); lower.set_color('green')
 
-        if ax.patches:
-            lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
-            bias_ci.set_facecolor(colour[1]); upper_ci.set_facecolor(colour[0]); lower_ci.set_facecolor(colour[0])
+            if ax.patches:
+                lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
+                bias_ci.set_facecolor(colour[1]); upper_ci.set_facecolor(colour[0]); lower_ci.set_facecolor(colour[0])
 
-        box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
-        ax.text(0.03, 0.97, f"n={len(d)} loci, {d['eye_id'].nunique() if 'eye_id' in d else d[['patient_id', 'eye']].drop_duplicates().shape[0]} eyes\n"
-                            f"Bias {bias.get_ydata()[0]:+.2f} dB\n"
-                            f"LoA {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB",
-                transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
+            box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
+            ax.text(0.03, 0.97, f"n={len(d)} loci, {d['eye_id'].nunique() if 'eye_id' in d else d[['patient_id', 'eye']].drop_duplicates().shape[0]} eyes\n"
+                                f"Bias {bias.get_ydata()[0]:+.2f} dB\n"
+                                f"LoA {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB",
+                    transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
 
-        ax.set_title(visit)
-        ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
-        ax.set_ylabel('')
-    axes[0][0].set_ylabel('Perilesional − EoS sensitivity (dB)')
+            ax.set_title(visit)
+            ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
+            ax.set_ylabel('')
+        axes[0][0].set_ylabel('Perilesional − EoS sensitivity (dB)')
 
-    fig.suptitle('Bland-Altman - Perilesional vs EoS methods')
-    fig.tight_layout()
+        fig.suptitle('Bland-Altman - Perilesional vs EoS methods')
+        fig.tight_layout()
 
-    _save_fig(fig, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")
+        _save_fig(fig, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")
