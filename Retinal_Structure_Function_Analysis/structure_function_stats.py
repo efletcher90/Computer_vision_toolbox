@@ -6,9 +6,6 @@ from data_enums_helpers import AAVB_DRKGRN, LMM_PREDICTOR_LABELS, _p_text, _save
 import statsmodels.formula.api as smf
 import pingouin as pg
 
-
-
-
 class StructureFunctionStatistics:
     def __init__(self, sf_data, timestamp, output_dir):
         self.sf_data = sf_data
@@ -115,37 +112,39 @@ class StructureFunctionStatistics:
         _save_fig(fig, self.output_dir, RESULTS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
         return result
 
-def bland_altman(self, colour, method='both'):
+def sensitivity_per_visit_bland_altman(self, colour, method='both'):
     df = pd.DataFrame(self.sf_data)
     df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
 
-    ax = pg.plot_blandaltman(x=df['sensitivity_db'], y=df['eos_sensitivity_db'], color=colour[0],
-                             edgecolor='white', s=70, alpha=0.6, annotate=False)
+    # One panel per visit, study order, shared axes so bias/LoA compare across visits
+    visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
+    fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True, squeeze=False)
 
-    ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
-    ax.set_ylabel('Perilesional − EoS sensitivity (dB)')
-    ax.set_title('Bland-Altman - Perilesional vs EoS methods')
+    for ax, visit in zip(axes[0], visits):
+        d = df[df['timepoint'] == visit]
+        pg.plot_blandaltman(x=d['sensitivity_db'], y=d['eos_sensitivity_db'], color=colour[0],
+                            edgecolor='white', s=40, alpha=0.6, annotate=False, ax=ax)
 
-    lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
-    zero = ax.axhline(0, color='black', linestyle=':', linewidth=1)
+        lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
+        ax.axhline(0, color='black', linestyle=':', linewidth=1)
+        bias.set_color('darkgreen'); upper.set_color('green'); lower.set_color('green')
 
-    bias.set_color('darkgreen')
-    upper.set_color('green')
-    lower.set_color('green')
+        if ax.patches:
+            lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
+            bias_ci.set_facecolor(colour[1]); upper_ci.set_facecolor(colour[0]); lower_ci.set_facecolor(colour[0])
 
-    zero.set_label('Zero difference')
-    bias.set_label(f'Mean bias = {bias.get_ydata()[0]:+.2f} dB')
-    # used the upper CI line here for the legend, could use the other if needed. Only one dashed line needed
-    # Limits of Agreement = LoA (== +-1.96 SD)
-    upper.set_label(f'95% LoA = {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB')
+        box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
+        ax.text(0.03, 0.97, f"n={len(d)} loci, {d['eye_id'].nunique() if 'eye_id' in d else d[['patient_id', 'eye']].drop_duplicates().shape[0]} eyes\n"
+                            f"Bias {bias.get_ydata()[0]:+.2f} dB\n"
+                            f"LoA {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB",
+                transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
 
-    ax.legend(handles=[zero, bias, upper], loc='lower right', fontsize=9, frameon=False, labelspacing=0.2, borderpad=0.3)
+        ax.set_title(visit)
+        ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
+        ax.set_ylabel('')
+    axes[0][0].set_ylabel('Perilesional − EoS sensitivity (dB)')
 
-    lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
-    bias_ci.set_facecolor(colour[1])
-    upper_ci.set_facecolor(colour[0])
-    lower_ci.set_facecolor(colour[0])
+    fig.suptitle('Bland-Altman - Perilesional vs EoS methods')
+    fig.tight_layout()
 
-    ax.text(0.02, 0.97, f'n={len(df)} loci (both seen)', transform=ax.transAxes, va='top', fontsize=8)
-
-    _save_fig(ax.figure, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods")
+    _save_fig(fig, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")

@@ -91,7 +91,7 @@ def main():
     sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="RPE perilesion over time")
 
     # Bland-Altman to measure agreement between sensitivities
-    sf_stats.bland_altman((AAVB_LITGRN,AAVB_DRKGRN), method='perilesional')
+    sf_stats.sensitivity_per_visit_bland_altman((AAVB_LITGRN,AAVB_DRKGRN), method='perilesional')
 
 if __name__ == "__main__":
     main()
