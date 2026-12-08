@@ -4,6 +4,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from data_enums_helpers import AAVB_DRKGRN, LMM_PREDICTOR_LABELS, _p_text, _save_fig, RESULTS_DIR, MP_FOLDER_KEYS
 import statsmodels.formula.api as smf
+import pingouin as pg
+
+
 
 
 class StructureFunctionStatistics:
@@ -111,3 +114,38 @@ class StructureFunctionStatistics:
 
         _save_fig(fig, self.output_dir, RESULTS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
         return result
+
+def bland_altman(self, colour, method='both'):
+    df = pd.DataFrame(self.sf_data)
+    df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
+
+    ax = pg.plot_blandaltman(x=df['sensitivity_db'], y=df['eos_sensitivity_db'], color=colour[0],
+                             edgecolor='white', s=70, alpha=0.6, annotate=False)
+
+    ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
+    ax.set_ylabel('Perilesional − EoS sensitivity (dB)')
+    ax.set_title('Bland-Altman - Perilesional vs EoS methods')
+
+    lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
+    zero = ax.axhline(0, color='black', linestyle=':', linewidth=1)
+
+    bias.set_color('darkgreen')
+    upper.set_color('green')
+    lower.set_color('green')
+
+    zero.set_label('Zero difference')
+    bias.set_label(f'Mean bias = {bias.get_ydata()[0]:+.2f} dB')
+    # used the upper CI line here for the legend, could use the other if needed. Only one dashed line needed
+    # Limits of Agreement = LoA (== +-1.96 SD)
+    upper.set_label(f'95% LoA = {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB')
+
+    ax.legend(handles=[zero, bias, upper], loc='lower right', fontsize=9, frameon=False, labelspacing=0.2, borderpad=0.3)
+
+    lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
+    bias_ci.set_facecolor(colour[1])
+    upper_ci.set_facecolor(colour[0])
+    lower_ci.set_facecolor(colour[0])
+
+    ax.text(0.02, 0.97, f'n={len(df)} loci (both seen)', transform=ax.transAxes, va='top', fontsize=8)
+
+    _save_fig(ax.figure, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods")

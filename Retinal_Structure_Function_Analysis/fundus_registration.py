@@ -183,7 +183,7 @@ class FundusRegistrator:
         # Create a transform data dump csv file, save in output folder
         fields = ['patient_id', 'exam_id', 'eye', 'timepoint', 'transform_summary', 'transform_data']
         os.makedirs(os.path.join(self.output_dir, DATA_DIR), exist_ok=True)
-        csv_path = os.path.join(self.output_dir, DATA_DIR, "transformation_dump.csv")
+        csv_path = os.path.join(self.output_dir, DATA_DIR, "registration_data.csv")
 
         with open(csv_path, 'w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=fields)

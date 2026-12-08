@@ -14,10 +14,10 @@ from matplotlib.patches import Circle
 from matplotlib.collections import PatchCollection
 
 from data_enums_helpers import (_mp_matplotlib_colourmap, _clean_mask, _save_fig, QC_DIR, PER_EYE_DIR, AAVB_FONT,
-                                PERILESION_DIR, DB_COLOUR_VALUES)
+                                PERILESION_DIR, DB_COLOUR_VALUES, _normalise_eye, EOS_DIR)
 
 class StructureFunctionAnalysis:
-    def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, aavb_font, locus_rad_on_slo):
+    def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, aavb_font, locus_rad_on_slo, eos_dir):
         self.registered_pairs = registered_pairs
         self.px_per_deg = px_per_deg
         self.locus_rad_on_slo = locus_rad_on_slo
@@ -25,6 +25,7 @@ class StructureFunctionAnalysis:
         self.mp_cmap = _mp_matplotlib_colourmap()
         self.timestamp = timestamp
         self.aavb_font = aavb_font
+        self.eos_dir = eos_dir
 
         # --- Ed notes ---
         # The MP stillImage.png has 1024 px over the "fieldDegreesX = 36.5°"  so:  1024 / 36.5 = 28.05 px/°
@@ -158,8 +159,8 @@ class StructureFunctionAnalysis:
 
             # for now I don't want the 20 micro 'disrupted' to be included -- ignore
             if layer == 'EZ':
-                plt.contour(disrupted, levels=[0.5], colors='tomato', linewidths=1)
-                plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='tomato', transform=plt.gca().transAxes)
+                plt.contour(disrupted, levels=[0.5], colors='pink', linewidths=1)
+                plt.text(0.03, 0.07, f'{layer} disrupted (≤{disrupted_um} µm)', color='pink', transform=plt.gca().transAxes,bbox=box)
 
             plt.contour(loss, levels=[0.5], colors=layer_colour[layer], linewidths=1)
             plt.text(0.03, 0.03, f'{layer} loss (0 µm)', color=layer_colour[layer], transform=plt.gca().transAxes, bbox=box)
@@ -319,7 +320,7 @@ class StructureFunctionAnalysis:
 
     # one figure per eye: a row per visit (in time order). Columns = EZ perilesion, RPE perilesion, kriged sensitivity.
     # Run after both perilesion_function_mapping calls and the kriging, which store the masks and maps it draws
-    def plot_visits_per_eye(self, margin_px=60):
+    def plot_visits_per_eye(self):
         font = FontProperties(fname=AAVB_FONT, size=12)
         mp_norm = BoundaryNorm(np.arange(-0.5, 37.5, 1), self.mp_cmap.N)
 
@@ -364,7 +365,28 @@ class StructureFunctionAnalysis:
             fig.suptitle(f"{patient_id} {eye}: EZ loss/disrupted (red; orange), RPE loss (blue), kriged sensitivity by visit", font=font)
             _save_fig(fig, self.output_dir, PER_EYE_DIR, f"{patient_id}_{eye}_visits")
 
+    def edge_of_scotoma_vs_perilesion(self, sf_data):
+        oes = [os.path.join(self.eos_dir, f) for f in os.listdir( self.eos_dir) if f.endswith('.csv')]
+        final_oes_file  = max(oes, key=os.path.getmtime)
 
+        with open(final_oes_file, newline='') as eos_csv:
+            reader = csv.DictReader(eos_csv)
 
+            # I need to gather all visits and all baseline datarows BUT not those from the Baseline or Screenign that were
+            # not used for future baseline comparisons
+            eos_dict = [{"patient_id":row['SUBJID'], "eye": _normalise_eye(row['EYELAT']), "visit":"".join(row['AVISIT'].split()),
+                         'stimulus_id': row['STIMID'][-2:], 'eos_sensitivity_db': int(row['STIMULUS_INTENSITY'])}
+                        for row in reader
+                        if row['ABLFL'] == "Y" or "".join(row['AVISIT'].split()) not in ('Screening', 'Baseline')]
 
+        eos_lookup = {(r['patient_id'], r['eye'], r['visit'], r['stimulus_id']): r['eos_sensitivity_db'] for r in eos_dict}
 
+        for row in sf_data:
+                key = (row['patient_id'], row['eye'], row['timepoint'], row['stimulus_id'])
+                row['eos_sensitivity_db'] = eos_lookup.get(key, np.nan)
+                row['sf_eos_dB_differnce'] = row['eos_sensitivity_db'] - row['sensitivity_db']
+
+        n_matched = sum(not np.isnan(row['eos_sensitivity_db']) for row in sf_data)
+        print(f"Total EOS loci: {len(eos_lookup)} // sf_data rows matched: {n_matched}/{len(sf_data)}")
+
+        return sf_data

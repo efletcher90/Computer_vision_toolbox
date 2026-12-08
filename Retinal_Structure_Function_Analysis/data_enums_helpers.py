@@ -23,6 +23,7 @@ MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
 OCT_DIR = str(PATH_START/Path(r'OCT_Cleveland_masks'))
 EZ_LUT = str(PATH_START/Path(r'EZ_RPE_scalebar_LUT.csv'))
 RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
+EOS_DIR = str(PATH_START/Path(r'Eos_data'))
 
 # ---- Fn standardising saving outputs ---
 RESULTS_DIR = '01_results'

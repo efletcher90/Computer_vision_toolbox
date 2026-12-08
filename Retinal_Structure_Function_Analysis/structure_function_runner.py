@@ -5,7 +5,7 @@ from Retinal_Structure_Function_Analysis.structure_function_stats import Structu
 from Retinal_Structure_Function_Analysis.structure_function_evaluation import StructureFunctionAnalysis
 from Retinal_Structure_Function_Analysis.data_enums_helpers import (DB_COLOUR_VALUES, MP_DIR, OUTPUT_DIR, OCT_DIR, METADATA_KEYS,
                                                                     AAVB_FONT, EZ_LUT, RPE_LUT, SLO_PX_PER_DEG,
-                                                                    _create_sf_data_table, _save_csv)
+                                                                    _create_sf_data_table, _save_csv, EOS_DIR, AAVB_LITGRN,AAVB_DRKGRN)
 import os
 import time
 from matplotlib.font_manager import FontProperties
@@ -52,17 +52,17 @@ def main():
     overlay_renderer.overlay_thickness_maps_to_oct(registered_pairs)
     overlay_renderer.overlay_transformed_stim_ellipses_to_oct(registered_pairs)
 
-    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, run_dir, aavb_font, locus_rad_on_slo)
+    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, run_dir, aavb_font, locus_rad_on_slo, EOS_DIR)
     sf_analysis.measure_thickness_at_stimulus_loci()
 
     sf_perilesion_ez = sf_analysis.perilesion_function_mapping(retinal_layer='ez_thickness_map')
     sf_perilesion_rpe = sf_analysis.perilesion_function_mapping(retinal_layer='rpe_thickness_map')
     sf_analysis.create_interpolated_kriged_sensitivity_and_confidence_maps()
-
     sf_analysis.plot_visits_per_eye()
 
     sf_data = _create_sf_data_table(registered_pairs)
-    _save_csv(sf_data, run_dir, 'sf_data')
+    sf_analysis.edge_of_scotoma_vs_perilesion(sf_data)
+    _save_csv(sf_data, run_dir, 'structure_function_data')
 
     # Create CSV with a row per visit per ret layer - mean ± SD of distance and sensitivity
     perilesion_summaries = [{'patient_id': scan['patient_id'], 'exam_id': scan['exam_id'], 'eye': scan['eye'],
@@ -90,7 +90,8 @@ def main():
     sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="EZ perilesion over time")
     sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="RPE perilesion over time")
 
-    sf_analysis.scotoma_and_layer_loss_correlation()
+    # Bland-Altman to measure agreement between sensitivities
+    sf_stats.bland_altman((AAVB_LITGRN,AAVB_DRKGRN), method='perilesional')
 
 if __name__ == "__main__":
     main()
