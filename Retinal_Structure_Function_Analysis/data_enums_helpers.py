@@ -8,7 +8,7 @@ import os
 import numpy as np
 import PIL.Image as Image
 from matplotlib.colors import ListedColormap
-import statsmodels.formula.api as smf
+
 
 # --- Enums -------- #
 # dir for mp and oct data
@@ -139,9 +139,9 @@ def _red_cyan(oct_img, mp_img):
 def _normalise_eye(eye):
     # Standardises either OS/OD or left/right across the datasets/images
     e = str(eye).strip().lower()
-    if e in ('left', 'l', 'os'):
+    if e in ('left', 'l', 'os', 'left eye'):
         return 'OS'
-    if e in ('right', 'r', 'od'):
+    if e in ('right', 'r', 'od', 'right eye'):
         return 'OD'
     return e
 
@@ -213,28 +213,7 @@ def _clean_mask(thickness, max_um, smooth_sigma_px=0, close_gaps_px=8):
 def _create_sf_data_table(registered_pairs, scan_keys=('patient_id', 'exam_id', 'eye', 'timepoint', 'grid')):
     return [{**{k: scan[k] for k in scan_keys}, **stim} for scan in registered_pairs for stim in scan['stimuli']]
 
+#---stats helpers
 def _p_text(p):
     return "(p<0.001)" if p < 0.001 else f"(p={p:.3f})"
 
-def _fit_lmm(df, formula):
-    # Ed's stats notes:
-    # Repeated measures: each locus (a stimulus position in one eye) is retested at every visit.
-    # One eye: random intercept per locus
-    # Several eyes: random intercept per eye, locus nested within each eye
-
-    # Generate an eye_id as a combination of patient and eye side. locus is the stim_id of that new eye_id
-    df['eye_id'] = df['patient_id'].astype(str) + '_' + df['eye'].astype(str)
-    df['locus'] = df['eye_id'] + '_' + df['stimulus_id'].astype(str)
-    n_eyes = df['eye_id'].nunique()
-
-    if n_eyes > 1:
-        model = smf.mixedlm(formula, df, groups=df['eye_id'], vc_formula={'locus': '0 + C(locus)'})
-    else:
-        model = smf.mixedlm(formula, df, groups=df['locus'])
-
-    result = model.fit(reml=True)
-
-    print(f"{formula}\nn={len(df)} observations, {n_eyes} eye(s), {df['locus'].nunique()} mp loci")
-    print(result.summary())
-
-    return result

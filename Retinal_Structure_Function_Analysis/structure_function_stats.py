@@ -2,7 +2,9 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 import numpy as np
-from data_enums_helpers import AAVB_DRKGRN, _fit_lmm, LMM_PREDICTOR_LABELS, _p_text, _save_fig, RESULTS_DIR
+from data_enums_helpers import AAVB_DRKGRN, LMM_PREDICTOR_LABELS, _p_text, _save_fig, RESULTS_DIR, MP_FOLDER_KEYS
+import statsmodels.formula.api as smf
+
 
 class StructureFunctionStatistics:
     def __init__(self, sf_data, timestamp, output_dir):
@@ -11,16 +13,16 @@ class StructureFunctionStatistics:
         self.output_dir = output_dir
 
     # linear regression models are too crude for the dataset, run LMM on the sf_dict data obtained from direct sf measurements
-    def sensitivity_linear_mixed_model(self, adjust_for_visit=True,
-                                       predictor_cols=('ez_thickness_um', 'rpe_thickness_um'),
-                                       zero_neg_mp_responses=True,
-                                       plot_name=None,
-                                       rows=None):
-
-        plot_name = plot_name or ' + '.join(predictor_cols)
+    def sensitivity_linear_mixed_model_and_plot(self, adjust_for_visit=True,
+                                                predictor_cols=('ez_thickness_um', 'rpe_thickness_um'),
+                                                plot_type=None,
+                                                zero_neg_mp_responses=True,
+                                                plot_name=None,
+                                                rows=None):
 
         all_rows = pd.DataFrame(self.sf_data if rows is None else rows)
-        # Convert the written Month visit to a number, where Baseline = 0, Month6 = 6
+
+        # Convert the written Month visit to a number, where Baseline/Screening = 0, Month6 = 6
         all_rows['months'] = all_rows['timepoint'].str.extract(r'(\d+)')[0].fillna(0).astype(int)
         not_seen = all_rows[all_rows['sensitivity_db'] < 0]
 
@@ -32,41 +34,80 @@ class StructureFunctionStatistics:
         df = df.dropna(subset=list(predictor_cols)).copy()
 
         formula = 'sensitivity_db ~ ' + ' + '.join(predictor_cols) + (' + C(timepoint)' if adjust_for_visit else '')
-        result = _fit_lmm(df, formula)
 
-        fig, axes = plt.subplots(1, len(predictor_cols), figsize=(5.5 * len(predictor_cols), 4.5), sharey=True, squeeze=False)
+        # Ed's stats notes:
+        # Repeated measures: each locus (a single stimulus position in one eye) is retested at every visit
 
-        for ax, col in zip(axes[0], predictor_cols):
-            slope, p_value = result.fe_params[col], result.pvalues[col]
-            label, unit = LMM_PREDICTOR_LABELS.get(col, (col, 'dB/unit'))
+        # Generate an eye_id as a combination of patient and eye side. Locus is the stim_id of that new eye_id
+        df['eye_id'] = df['patient_id'].astype(str) + '_' + df['eye'].astype(str)
+        df['locus'] = df['eye_id'] + '_' + df['stimulus_id'].astype(str)
+        n_eyes = df['eye_id'].nunique()
 
-            # Partial residuals: each point with the other predictors, visit and locus effects removed (on the dB scale)
-            df['adjusted_db'] = result.resid + slope * df[col] + (df['sensitivity_db'].mean() - slope * df[col].mean())
+        model = smf.mixedlm(formula, df, groups=df['locus'])
 
-            # Scatter + fitted line + 95% CI. Units='locus' resamples whole loci, so the band allows for repeated measures
-            sns.regplot(data=df, x=col, y='adjusted_db', units='locus', ax=ax, color=AAVB_DRKGRN,
-                        scatter_kws={'s': 15, 'alpha': 0.5}, line_kws={'color': 'black'})
-            ax.collections[-1].set(facecolor=AAVB_DRKGRN, alpha=0.25)
+        result = model.fit(reml=True)
 
-            # 'not-seen' points as grey X's along the bottom, only when they were dropped from the fit
-            if not zero_neg_mp_responses:
-                ax.scatter(not_seen[col], np.full(len(not_seen), -2), marker='X', color='grey', s=25)
+        print(f"{formula}\nn={len(df)} observations, {n_eyes} eye(s), {df['locus'].nunique()} mp loci")
+        print(result.summary())
 
-            # what each point has had removed, for the inset: the other predictors, visit (if used), and each locus's own level
-            adjusted_for = [LMM_PREDICTOR_LABELS.get(c, (c,))[0].split(' (')[0] for c in predictor_cols if c != col]
-            adjusted_for += ['visit'] if adjust_for_visit else []
-            adjusted_for += ['locus']
+        # Plot the correct plot style based on the kwarg setting
+        if plot_type == "scatter":
+            fig, axes = plt.subplots(1, len(predictor_cols), figsize=(5.5 * len(predictor_cols), 4.5), sharey=True, squeeze=False)
+            for ax, col in zip(axes[0], predictor_cols):
+                slope, p_value = result.fe_params[col], result.pvalues[col]
+                label, unit = LMM_PREDICTOR_LABELS.get(col, (col, 'dB/unit'))
 
-            box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
-            ax.text(0.03, 0.97,
-                    f"Slope: {slope:+.2f} {unit} {_p_text(p_value)}\n"
-                    f"n={len(df)} observations, {df['locus'].nunique()} loci\n"
-                    f"Adjusted for: {', '.join(adjusted_for)}\n"
-                    f"Negative recordings set to 0 dB: {zero_neg_mp_responses}",
-                    transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
+                # Partial residuals: each point with the other predictors, visit and locus effects removed (on the dB scale)
+                df['adjusted_db'] = result.resid + slope * df[col] + (df['sensitivity_db'].mean() - slope * df[col].mean())
+
+                # Scatter + fitted line + 95% CI. Units='locus' resamples whole loci, so the band allows for repeated measures
+                sns.regplot(data=df, x=col, y='adjusted_db', units='locus', ax=ax, color=AAVB_DRKGRN,
+                            scatter_kws={'s': 15, 'alpha': 0.5}, line_kws={'color': 'black'})
+                ax.collections[-1].set(facecolor=AAVB_DRKGRN, alpha=0.25)
+
+                # 'not-seen' points as grey X's along the bottom, only when they were dropped from the fit
+                if not zero_neg_mp_responses:
+                    ax.scatter(not_seen[col], np.full(len(not_seen), -2), marker='X', color='grey', s=25)
+
+                # what each point has had removed. For the inset: the other predictors, visit (if used) and each locus's own level
+                adjusted_for = [LMM_PREDICTOR_LABELS.get(c, (c,))[0].split(' (')[0] for c in predictor_cols if c != col]
+                adjusted_for += ['visit'] if adjust_for_visit else []
+                adjusted_for += ['locus']
+
+                box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
+                ax.text(0.03, 0.97,
+                        f"Slope: {slope:+.2f} {unit} {_p_text(p_value)}\n"
+                        f"n={len(df)} observations, {df['locus'].nunique()} loci\n"
+                        f"Adjusted for: {', '.join(adjusted_for)}\n"
+                        f"Negative recordings set to 0 dB: {zero_neg_mp_responses}",
+                        transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
+
+                ax.grid(alpha=0.15, color='black')
+                ax.set(title=plot_name, xlabel=label, ylabel='Adjusted sensitivity (dB)')
+
+        elif plot_type == "box":
+            visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
+            data = [df.loc[df['timepoint'] == v, 'sensitivity_db'].to_numpy() for v in visits]
+
+            fig, ax = plt.subplots(figsize=(7, 4))
+            ax.boxplot(data, positions=range(len(visits)), widths=0.5, showfliers=False, medianprops=dict(color='black', linewidth=2))
+            jitter = 0.15
+
+            rng = np.random.default_rng(0)
+
+            for i, d in enumerate(data):
+                ax.scatter(i + rng.uniform(-jitter, jitter, len(d)), d, s=8, alpha=0.4, color=AAVB_DRKGRN, zorder=3)
+
+            # Visit names on the ticks with n per visit and not seen, when they were dropped from the fit)
+            n_not_seen = not_seen.groupby('timepoint').size()
+            ax.set_xticks(range(len(visits)))
+            ax.set_xticklabels([f"{v}\nn={len(d)}" + ('' if zero_neg_mp_responses else f", not seen={n_not_seen.get(v, 0)}")
+                                for v, d in zip(visits, data)], fontsize=8)
+
             ax.grid(alpha=0.15, color='black')
-            ax.set(title=plot_name, xlabel=label, ylabel='Adjusted sensitivity (dB)')
+            ax.set(title=plot_name, xlabel="Visit", ylabel='Sensitivity (dB)')
+        else:
+            raise ValueError(f"Unknown plot type: {plot_type}. Please set to either box or scatter")
 
         _save_fig(fig, self.output_dir, RESULTS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
-
         return result

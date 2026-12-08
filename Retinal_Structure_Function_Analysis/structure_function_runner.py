@@ -1,4 +1,4 @@
-from Retinal_Structure_Function_Analysis.fundus_mapping import MicroperimetryParser, MicroperimetryCoordinateCalculator, FundusOverlayRenderer
+from Retinal_Structure_Function_Analysis.loci_mapping import MicroperimetryParser, MicroperimetryCoordinateCalculator, FundusOverlayRenderer
 from Retinal_Structure_Function_Analysis.oct_thickness_mapping import OctThicknessMapper
 from Retinal_Structure_Function_Analysis.fundus_registration import FundusRegistrator
 from Retinal_Structure_Function_Analysis.structure_function_stats import StructureFunctionStatistics
@@ -10,10 +10,11 @@ import os
 import time
 from matplotlib.font_manager import FontProperties
 
-def main(metadata_grab=False):
+def main():
     timestamp=time.strftime("%Y-%m-%d_%H%M")
     run_dir = os.path.join(OUTPUT_DIR, f"run_{timestamp}")
     aavb_font = FontProperties(fname=AAVB_FONT, size=10)
+    locus_rad_on_slo = 11
 
     # Create mp_parser instance to gather microperimetry (mp) data from the xml files
     mp_parser = MicroperimetryParser(MP_DIR, METADATA_KEYS)
@@ -36,7 +37,7 @@ def main(metadata_grab=False):
     for pair in mp_oct_pairs:
         print(pair['patient_id'], pair['exam_id'], pair['eye'], pair['timepoint'], '->', os.path.basename(pair['slo_path']))
 
-    overlay_renderer = FundusOverlayRenderer(exams_with_coords, DB_COLOUR_VALUES, MP_DIR, run_dir, timestamp, AAVB_FONT)
+    overlay_renderer = FundusOverlayRenderer(exams_with_coords, DB_COLOUR_VALUES, MP_DIR, run_dir, timestamp, AAVB_FONT, locus_rad_on_slo)
 
     overlay_renderer.draw_mp_data_to_maia_scan()
     registered_pairs = registrator.mp_oct_fundus_registration(mp_oct_pairs)
@@ -51,7 +52,7 @@ def main(metadata_grab=False):
     overlay_renderer.overlay_thickness_maps_to_oct(registered_pairs)
     overlay_renderer.overlay_transformed_stim_ellipses_to_oct(registered_pairs)
 
-    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, run_dir, aavb_font)
+    sf_analysis = StructureFunctionAnalysis(registered_pairs, timestamp, SLO_PX_PER_DEG, run_dir, aavb_font, locus_rad_on_slo)
     sf_analysis.measure_thickness_at_stimulus_loci()
 
     sf_perilesion_ez = sf_analysis.perilesion_function_mapping(retinal_layer='ez_thickness_map')
@@ -77,19 +78,19 @@ def main(metadata_grab=False):
     print('sf_data keys:', list(sf_data[0].keys()) if sf_data else 'EMPTY')
 
     # Structure-function plots: sensitivity vs thickness under each stimulus (all loci)
-    sf_stats.sensitivity_linear_mixed_model(predictor_cols=['ez_thickness_um'], plot_name=f"EZ loss-only")
-    sf_stats.sensitivity_linear_mixed_model(predictor_cols=['rpe_thickness_um'], plot_name=f"RPE loss-only")
-    sf_stats.sensitivity_linear_mixed_model(plot_name=f"EZ and RPE combined")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['ez_thickness_um'], plot_type="scatter", plot_name=f"EZ loss-only")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['rpe_thickness_um'], plot_type="scatter", plot_name=f"RPE loss-only")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(plot_type="scatter", plot_name=f"EZ and RPE combined")
 
     # Perilesion gradient: does sensitivity increase with distance from the lesion border?
-    sf_stats.sensitivity_linear_mixed_model(rows=sf_perilesion_ez, predictor_cols=['dist_deg'], plot_name="EZ perilesion gradient")
-    sf_stats.sensitivity_linear_mixed_model(rows=sf_perilesion_rpe, predictor_cols=['dist_deg'], plot_name="RPE perilesion gradient")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['dist_deg'], plot_type="scatter", plot_name="EZ perilesion gradient")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['dist_deg'], plot_type="scatter", plot_name="RPE perilesion gradient")
 
     # perilesion over time: does sensitivity at the border change across visits?
-    sf_stats.sensitivity_linear_mixed_model(rows=sf_perilesion_ez, predictor_cols=['months'], adjust_for_visit=False, plot_name="EZ perilesion over time")
-    sf_stats.sensitivity_linear_mixed_model(rows=sf_perilesion_rpe, predictor_cols=['months'], adjust_for_visit=False, plot_name="RPE perilesion over time")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="EZ perilesion over time")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="RPE perilesion over time")
 
-    # sf_analysis.scotoma_and_layer_loss_correlation()
+    sf_analysis.scotoma_and_layer_loss_correlation()
 
 if __name__ == "__main__":
     main()

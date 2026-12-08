@@ -201,13 +201,14 @@ class MicroperimetryCoordinateCalculator:
         return self.exams
 
 class FundusOverlayRenderer:
-    def __init__(self, exams, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font):
+    def __init__(self, exams, colour_map, mp_dir, output_dir, folder_timestamp, aavb_font, locus_rad_on_slo):
         self.exams = exams
         self.colour_map = colour_map
         self.mp_dir = mp_dir
         self.output_dir = output_dir
         self.timestamp = folder_timestamp
         self.aavb_font = ImageFont.truetype(aavb_font, 36)
+        self.locus_rad_on_slo = locus_rad_on_slo
 
     def draw_mp_data_to_maia_scan(self):
         for patient in self.exams:
@@ -285,9 +286,10 @@ class FundusOverlayRenderer:
                     px_x, px_y  = stim['transf_px_x'], stim['transf_px_y']
                     sensitivity = stim['sensitivity_db']
                     colour_key = "<0" if sensitivity < 0 else str(sensitivity)
+                    rad = self.locus_rad_on_slo * canvas.width / 1536
 
-                    draw.ellipse([px_x - 14, px_y - 14, px_x + 14, px_y + 14], fill=self.colour_map.get(colour_key), outline="#FFFFFF", width=3)
-                    draw.text((px_x, px_y), str(sensitivity), fill=_stim_text_hex(sensitivity), anchor="mm", font_size=22)
+                    draw.ellipse([px_x - rad, px_y - rad, px_x + rad, px_y + rad], fill=self.colour_map.get(colour_key), outline="#FFFFFF", width=1)
+                    draw.text((px_x, px_y), colour_key, fill=_stim_text_hex(sensitivity), anchor="mm", font_size=12)
 
                 # image identifier and save
                 image_name = f"{pair['patient_id']}_{pair['eye']}_{label}_{pair['timepoint']}"
