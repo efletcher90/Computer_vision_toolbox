@@ -2,7 +2,7 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 import numpy as np
-from data_enums_helpers import AAVB_DRKGRN, LMM_PREDICTOR_LABELS, _p_text, _save_fig, RESULTS_DIR, MP_FOLDER_KEYS
+from data_enums_helpers import AAVB_DRKGRN, LMM_PREDICTOR_LABELS, _p_text, _save_fig, STATS_DIR, MP_FOLDER_KEYS
 import statsmodels.formula.api as smf
 import pingouin as pg
 
@@ -16,7 +16,7 @@ class StructureFunctionStatistics:
     def sensitivity_linear_mixed_model_and_plot(self, adjust_for_visit=True,
                                                 predictor_cols=('ez_thickness_um', 'rpe_thickness_um'),
                                                 plot_type=None,
-                                                zero_neg_mp_responses=True,
+                                                zero_neg_mp_responses=False,
                                                 plot_name=None,
                                                 rows=None):
 
@@ -65,7 +65,7 @@ class StructureFunctionStatistics:
                             scatter_kws={'s': 15, 'alpha': 0.5}, line_kws={'color': 'black'})
                 ax.collections[-1].set(facecolor=AAVB_DRKGRN, alpha=0.25)
 
-                # 'not-seen' points as grey X's along the bottom, only when they were dropped from the fit
+                # 'not-seen' points as grey X's along the bottom, only when they were dropped from the fit - i.e. False
                 if not zero_neg_mp_responses:
                     ax.scatter(not_seen[col], np.full(len(not_seen), -2), marker='X', color='grey', s=25)
 
@@ -109,34 +109,103 @@ class StructureFunctionStatistics:
         else:
             raise ValueError(f"Unknown plot type: {plot_type}. Please set to either box or scatter")
 
-        _save_fig(fig, self.output_dir, RESULTS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
+        _save_fig(fig, self.output_dir, STATS_DIR, f"LMM_{plot_name}_neg-zeroed-{zero_neg_mp_responses}")
         return result
+    #
+    # def sensitivity_per_visit_bland_altman(self, colour, method=None):
+    #     df = pd.DataFrame(self.sf_data)
+    #     df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
+    #
+    #     # One panel per visit, study order, shared axes so bias/LoA compare across visits
+    #     visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
+    #
+    #     raw = pd.DataFrame(self.sf_data)
+    #     print('rows:', len(raw), '| has eos column:', 'eos_sensitivity_db' in raw)
+    #     print('eos present:', raw['eos_sensitivity_db'].notna().sum() if 'eos_sensitivity_db' in raw else 'no column')
+    #     print('timepoints in sf_data:', raw['timepoint'].unique())
+    #     print('rows after filter:', len(df))
+    #
+    #     fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True, squeeze=False)
+    #
+    #     for ax, visit in zip(axes[0], visits):
+    #         d = df[df['timepoint'] == visit]
+    #         pg.plot_blandaltman(x=d['sensitivity_db'], y=d['eos_sensitivity_db'], color=colour[0],
+    #                             edgecolor='white', s=40, alpha=0.6, annotate=False, ax=ax)
+    #
+    #         lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
+    #         ax.axhline(0, color='black', linestyle=':', linewidth=1)
+    #         bias.set_color('darkgreen'); upper.set_color('green'); lower.set_color('green')
+    #
+    #         if ax.patches:
+    #             lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
+    #             bias_ci.set_facecolor(colour[1]); upper_ci.set_facecolor(colour[0]); lower_ci.set_facecolor(colour[0])
+    #
+    #         box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
+    #         ax.text(0.03, 0.97, f"n={len(d)} loci, {d['eye_id'].nunique() if 'eye_id' in d else d[['patient_id', 'eye']].drop_duplicates().shape[0]} eyes\n"
+    #                             f"Bias {bias.get_ydata()[0]:+.2f} dB\n"
+    #                             f"LoA {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB",
+    #                 transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
+    #
+    #         ax.set_title(visit)
+    #         ax.set_xlabel(f'Mean of {method} sensitivities (dB)')
+    #         ax.set_ylabel('')
+    #     axes[0][0].set_ylabel('Perilesional − EoS sensitivity (dB)')
+    #
+    #     fig.suptitle('Bland-Altman - Perilesional vs EoS methods')
+    #     fig.tight_layout()
+    #
+    #     _save_fig(fig, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")
 
-    def sensitivity_per_visit_bland_altman(self, colour, method=None):
+    def sensitivity_per_visit_bland_altman(self, colour=None, method='both'):
         df = pd.DataFrame(self.sf_data)
+
+        if 'eos_sensitivity_db' not in df:
+            print('Bland-Altman: no eos_sensitivity_db column in sf_data -- run edge_of_scotoma_vs_perilesion first')
+            return None
+
+        # Keep loci where both methods have a real dB value (not seen = -1 left out)
         df = df[df['eos_sensitivity_db'].notna() & (df['sensitivity_db'] >= 0) & (df['eos_sensitivity_db'] >= 0)]
 
         # One panel per visit, study order, shared axes so bias/LoA compare across visits
         visits = [v for v in MP_FOLDER_KEYS.values() if v in set(df['timepoint'])]
-        fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True, squeeze=False)
+        if not visits:
+            print(f"Bland-Altman: no rows with both sensitivities -- skipped (rows after filter: {len(df)})")
+            return None
+
+        fig, axes = plt.subplots(1, len(visits), figsize=(4.5 * len(visits), 4.5), sharex=True, sharey=True,
+                                 squeeze=False)
 
         for ax, visit in zip(axes[0], visits):
             d = df[df['timepoint'] == visit]
             pg.plot_blandaltman(x=d['sensitivity_db'], y=d['eos_sensitivity_db'], color=colour[0],
                                 edgecolor='white', s=40, alpha=0.6, annotate=False, ax=ax)
 
-            lower, bias, upper = sorted(ax.lines, key=lambda line: line.get_ydata()[0])
-            ax.axhline(0, color='black', linestyle=':', linewidth=1)
-            bias.set_color('darkgreen'); upper.set_color('green'); lower.set_color('green')
+            diff = d['sensitivity_db'] - d['eos_sensitivity_db']
+            bias_db, sd_db = diff.mean(), diff.std(ddof=1)
+            lower_db, upper_db = bias_db - 1.96 * sd_db, bias_db + 1.96 * sd_db
 
+            for line in ax.lines:
+                y0 = line.get_ydata()[0]
+                if np.isclose(y0, bias_db):
+                    line.set_color('darkgreen')
+                elif np.isclose(y0, upper_db) or np.isclose(y0, lower_db):
+                    line.set_color('green')
+                elif np.isclose(y0, 0):
+                    line.set(color='black', linestyle=':', linewidth=1)
+
+            # CI bands, only if this pingouin version draws them
             if ax.patches:
                 lower_ci, bias_ci, upper_ci = sorted(ax.patches, key=lambda p: p.get_window_extent().y0)
-                bias_ci.set_facecolor(colour[1]); upper_ci.set_facecolor(colour[0]); lower_ci.set_facecolor(colour[0])
+                bias_ci.set_facecolor(colour[1])
+                upper_ci.set_facecolor(colour[1])
+                lower_ci.set_facecolor(colour[1])
 
+            n_eyes = d[['patient_id', 'eye']].drop_duplicates().shape[0]
             box = dict(facecolor='white', alpha=0.7, edgecolor='none', boxstyle='round,pad=0.3')
-            ax.text(0.03, 0.97, f"n={len(d)} loci, {d['eye_id'].nunique() if 'eye_id' in d else d[['patient_id', 'eye']].drop_duplicates().shape[0]} eyes\n"
-                                f"Bias {bias.get_ydata()[0]:+.2f} dB\n"
-                                f"LoA {lower.get_ydata()[0]:+.2f} to {upper.get_ydata()[0]:+.2f} dB",
+            ax.text(0.03, 0.97,
+                    f"n={len(d)} loci, {n_eyes} eyes\n"
+                    f"Bias {bias_db:+.2f} dB\n"
+                    f"LoA {lower_db:+.2f} to {upper_db:+.2f} dB",
                     transform=ax.transAxes, va='top', ha='left', fontsize=8, bbox=box)
 
             ax.set_title(visit)
@@ -147,4 +216,5 @@ class StructureFunctionStatistics:
         fig.suptitle('Bland-Altman - Perilesional vs EoS methods')
         fig.tight_layout()
 
-        _save_fig(fig, self.output_dir, RESULTS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")
+        _save_fig(fig, self.output_dir, STATS_DIR, "Bland-Altman - Perilesional vs EoS methods by visit")
+        return fig

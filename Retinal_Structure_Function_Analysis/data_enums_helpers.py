@@ -12,11 +12,11 @@ from matplotlib.colors import ListedColormap
 
 # --- Enums -------- #
 # dir for mp and oct data
-PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
+# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA'
 # OUTPUT_DIR = str(PATH_START/Path(r'Outputs'))
 
 # for dev work, limited input examples
-# PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
+PATH_START = r'C:\Users\EdFletcher\OneDrive - AAVantgarde\CARINA\Dev_data'
 OUTPUT_DIR = r"C:\Users\EdFletcher\Downloads\Outputs"
 
 MP_DIR = str(PATH_START/Path(r'Microperimetry_CORC_data'))
@@ -26,11 +26,13 @@ RPE_LUT = str(PATH_START/Path(r'RPE_BM_scalebar_LUT.csv'))
 EOS_DIR = str(PATH_START/Path(r'Eos_data'))
 
 # ---- Fn standardising saving outputs ---
-RESULTS_DIR = '01_results'
-PER_EYE_DIR = '02_per_eye'
-PERILESION_DIR = '03_perilesion'
-QC_DIR = '04_qc'
-DATA_DIR = 'csv_data_dumps'
+DATA_DIR = '00_data'
+STATS_DIR = '01_stats'
+REG_DIR = '02_registration'
+KRIGED_DIR = '03_kriged_maps'
+PER_EYE_DIR = '04_per_eye'
+PERILESION_DIR = '05_perilesion'
+QC_DIR = '06_qc'
 SHOW_PLOTS = False
 
 # Saving functions for the figures produced in the pipeline

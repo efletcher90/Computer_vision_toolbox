@@ -212,7 +212,7 @@ class FundusOverlayRenderer:
 
     def draw_mp_data_to_maia_scan(self):
         for patient in self.exams:
-            # open the scan image in RGB, assign H and W (these should be 1536x1536 pixels - i.e. typical b-scan dims)
+
             img_path = patient['mp_still_path']
             img = Image.open(img_path)
             arr = np.array(img, dtype=np.uint16)
@@ -226,7 +226,9 @@ class FundusOverlayRenderer:
             img = img.transpose(Image.Transpose.ROTATE_90)
 
             draw = ImageDraw.Draw(img)
-            radius = 8
+            # get the radius - Goldmann III stimulus diameter = 0.43deg, so radius is 0.215
+            # the image scale in pixels is then grabbed from img width (i.e. 1024) divided by the
+            radius = (0.43 / 2) * (img.width / float(patient['fieldDegreesX']))
 
             # gather the calculated pixel and sensitivity info
             for stim in patient.get('stimuli', []):
@@ -236,7 +238,7 @@ class FundusOverlayRenderer:
 
                 # find the matching hex values to the sensitivity, as written in the enum
                 # '<0' is a given value, so need to account for that with black
-                colour_key = "<0" if sensitivity < 0 else sensitivity
+                colour_key = "<0" if sensitivity < 0 else str(sensitivity)
 
                 # draw the circles for the sensitivity values, adding the corresponding colour map
                 draw.ellipse([px_x - radius, px_y - radius, px_x + radius, px_y + radius],

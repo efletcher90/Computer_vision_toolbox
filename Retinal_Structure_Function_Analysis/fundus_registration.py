@@ -2,11 +2,12 @@ import os
 from PIL import Image
 import csv
 import json
-from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8, MP_FOLDER_KEYS, QC_DIR, _save_fig, DATA_DIR, _stretch_to_uint8, _clahe
+from data_enums_helpers import _normalise_eye, _to_gray, _red_cyan, _to_uint8, MP_FOLDER_KEYS, REG_DIR, _save_fig, DATA_DIR, _stretch_to_uint8, _clahe
 from matplotlib import pyplot as plt
 import numpy as np
 import cv2
 from rtnls_registration import Registration
+from rtnls_registration.utils import plot_matches
 
 class FundusRegistrator:
     def __init__(self, exams, oct_dir, output_dir, aavb_font, folder_timestamp):
@@ -117,13 +118,13 @@ class FundusRegistrator:
 
                 # register MP to OCT SLO using the 'Retinalysis-registration' module - see runner.py call for Github link
                 for max_rotation in (10, 20, 5):
-                    registration = Registration(max_rotation_deg=max_rotation)
-                    transform = registration(mp_img, slo_img)
+                    registrator = Registration(max_rotation_deg=max_rotation)
+                    transform = registrator(mp_img, slo_img)
                     # number of matched points the registration was based on (0 means it failed)
-                    n_matches = len(getattr(registration, 'final_matches', []))
+                    n_matches = len(getattr(registrator, 'final_matches', []))
 
                     # state the scale and rotation in deg so that the break can work if result within an acceptable range
-                    # of 1.75–1.90 ± 12° rotation and 1.82 scale (previously determined through troubleshooting)
+                    # of 1.75–1.90 +- 12° rotation and 1.82 scale (previously determined through troubleshooting)
                     p = transform.apply(np.array([[0, 0], [100, 0]], dtype=float))
                     scale = np.hypot(*(p[1] - p[0])) / 100
                     rotation_deg = np.degrees(np.arctan2(*(p[1] - p[0])[::-1]))
@@ -169,8 +170,9 @@ class FundusRegistrator:
             fig.text(0.5, 0.02, transform_summary, ha='center', va='bottom', font=self.aavb_font, fontsize=14)
             fig.subplots_adjust(left=0.01, right=0.99, top=0.90, bottom=0.07, wspace=0.02)
 
-            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'registration'),
-                      f"{pair['patient_id']}_{pair['eye']}_{pair['timepoint']}_{pair['exam_id']}")
+            plot_matches(registrator)
+
+            _save_fig(fig, self.output_dir, REG_DIR, f"{pair['patient_id']}_{pair['eye']}_{pair['timepoint']}_{pair['exam_id']}")
 
             plt.close('all')
             if n_matches:

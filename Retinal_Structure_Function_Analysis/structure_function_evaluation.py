@@ -14,7 +14,7 @@ from matplotlib.patches import Circle
 from matplotlib.collections import PatchCollection
 
 from data_enums_helpers import (_mp_matplotlib_colourmap, _clean_mask, _save_fig, QC_DIR, PER_EYE_DIR, AAVB_FONT,
-                                PERILESION_DIR, DB_COLOUR_VALUES, _normalise_eye, EOS_DIR)
+                                PERILESION_DIR, DB_COLOUR_VALUES, _normalise_eye, KRIGED_DIR)
 
 class StructureFunctionAnalysis:
     def __init__(self, registered_pairs, timestamp, px_per_deg, output_dir, aavb_font, locus_rad_on_slo, eos_dir):
@@ -309,7 +309,7 @@ class StructureFunctionAnalysis:
             ax2.set_xlabel('pixels')
             fig.colorbar(im2, ax=ax2, fraction=0.046, label='Kriging variance (dB²)')
 
-            _save_fig(fig, self.output_dir, os.path.join(QC_DIR, 'kriged_maps'), f"{image_name}_kriged_sensitivity")
+            _save_fig(fig, self.output_dir, KRIGED_DIR, f"{image_name}_kriged_sensitivity")
 
     # --- Ed notes ---
     # im2 shows the Kriging variance, or degree of certainty, in dB². At each stim point the SD is ~13dB² == ~3.6 dB
@@ -382,9 +382,9 @@ class StructureFunctionAnalysis:
         eos_lookup = {(r['patient_id'], r['eye'], r['visit'], r['stimulus_id']): r['eos_sensitivity_db'] for r in eos_dict}
 
         for row in sf_data:
-                key = (row['patient_id'], row['eye'], row['timepoint'], row['stimulus_id'])
+                key = (row['patient_id'], row['eye'], row['timepoint'], row['stimulus_id'][-2:])
                 row['eos_sensitivity_db'] = eos_lookup.get(key, np.nan)
-                row['sf_eos_dB_differnce'] = row['eos_sensitivity_db'] - row['sensitivity_db']
+                row['sf_eos_dB_difference'] = row['eos_sensitivity_db'] - row['sensitivity_db']
 
         n_matched = sum(not np.isnan(row['eos_sensitivity_db']) for row in sf_data)
         print(f"Total EOS loci: {len(eos_lookup)} // sf_data rows matched: {n_matched}/{len(sf_data)}")

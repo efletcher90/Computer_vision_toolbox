@@ -78,20 +78,20 @@ def main():
     print('sf_data keys:', list(sf_data[0].keys()) if sf_data else 'EMPTY')
 
     # Structure-function plots: sensitivity vs thickness under each stimulus (all loci)
-    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['ez_thickness_um'], plot_type="scatter", plot_name=f"EZ loss-only")
-    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['rpe_thickness_um'], plot_type="scatter", plot_name=f"RPE loss-only")
-    sf_stats.sensitivity_linear_mixed_model_and_plot(plot_type="scatter", plot_name=f"EZ and RPE combined")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['ez_thickness_um'], plot_type="scatter", zero_neg_mp_responses=False, plot_name=f"EZ loss-only")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(predictor_cols=['rpe_thickness_um'], plot_type="scatter", zero_neg_mp_responses=False, plot_name=f"RPE loss-only")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(plot_type="scatter", zero_neg_mp_responses=False, plot_name=f"EZ and RPE combined")
 
     # Perilesion gradient: does sensitivity increase with distance from the lesion border?
-    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['dist_deg'], plot_type="scatter", plot_name="EZ perilesion gradient")
-    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['dist_deg'], plot_type="scatter", plot_name="RPE perilesion gradient")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['dist_deg'], plot_type="scatter", zero_neg_mp_responses=False, plot_name="EZ perilesion gradient")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['dist_deg'], plot_type="scatter", zero_neg_mp_responses=False, plot_name="RPE perilesion gradient")
 
     # perilesion over time: does sensitivity at the border change across visits?
-    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="EZ perilesion over time")
-    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['months'], plot_type="box", adjust_for_visit=False, plot_name="RPE perilesion over time")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_ez, predictor_cols=['months'], plot_type="box", zero_neg_mp_responses=False, adjust_for_visit=False, plot_name="EZ perilesion over time")
+    sf_stats.sensitivity_linear_mixed_model_and_plot(rows=sf_perilesion_rpe, predictor_cols=['months'], plot_type="box", zero_neg_mp_responses=False, adjust_for_visit=False, plot_name="RPE perilesion over time")
 
     # Bland-Altman to measure agreement between sensitivities
-    sf_stats.sensitivity_per_visit_bland_altman((AAVB_LITGRN,AAVB_DRKGRN), method='both')
+    sf_stats.sensitivity_per_visit_bland_altman(colour=(AAVB_LITGRN,AAVB_DRKGRN), method='both')
 
 if __name__ == "__main__":
     main()
